@@ -14,6 +14,10 @@ Everything runs locally. No production sign-in, bank connection, live database,
 internet connection, Python installation or Node installation is required.
 Keep the training application running while you work in the browser.
 
+Updating an earlier build: quit the old app first and extract this package into
+a new folder. Keep the existing training data directory. Earlier results remain
+in history; use the corrected assessment version for a current certificate.
+
 Saved transactions and completed results survive reopening the app. Unsaved
 form fields restart when the page reloads; the guide returns to a safe point.
 "Reset this practice" creates fresh fictional records and keeps earlier history.

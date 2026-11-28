@@ -1,6 +1,6 @@
 # Accounting Training — trainer guide
 
-This standalone course uses the deployed Accounting release `e4a1c2ef65fca898f5aba843cda812e219b982dd` as its baseline. It adds a course and guide around the actual Accounting screens and handlers. Every attempt has a separate fictional Accounting database. It cannot send transactions or integration messages to the live systems.
+This standalone course uses the deployed Accounting release `61201922deb6a719369ef58747b63b1db0eba6e0` as its baseline. It adds a course and guide around the actual Accounting screens and handlers. Every attempt has a separate fictional Accounting database. It cannot send transactions or integration messages to the live systems.
 
 The course contains 35 lessons across 13 modules and six paths: Cashier, Front Desk, Accounting, Manager, Auditor and Owner. Lesson definitions are shared across applicable paths; three practice modes provide different amounts and counterparties. These are 35 distinct lessons, rather than 105 different workflows.
 
@@ -24,7 +24,7 @@ Covered hands-on: receipts and optional journal posting, receipt reversal, payme
 
 Covered as inspections: account positions, original saved references, closed counts, settled folios, trial balance, profit, the approved-Record aging report, asset history, Review Inbox proposals, and generated BIR books. Inbox acceptance/rejection, BIR filing/submission, supplier credit, bank feeds, payroll, imports, attachments and external delivery are not practical certification claims in this version. The source aging report reads approved credit Records; it is not presented as a reconciliation of the separate cashflow receivables screen.
 
-The Accounting baseline includes the corrected Daily Close drawer: it retains the observed count and previews the selected account's variance. The training folio page resolves dynamic route parameters through Next's supported client hook. Installing this standalone training package does not deploy code or records to live Accounting.
+The Accounting baseline includes the corrected Daily Close drawer: it retains the observed count and selected date. It labels the account's current balance separately; the saved reconciliation uses Accounting's existing count-date calculation for its expected balance and variance. The training folio page resolves dynamic route parameters through Next's supported client hook. Installing this standalone training package does not deploy code or records to live Accounting.
 
 ## Review progress privately
 
