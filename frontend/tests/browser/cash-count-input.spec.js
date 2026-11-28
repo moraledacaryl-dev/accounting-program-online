@@ -1,6 +1,6 @@
 const {test,expect}=require('@playwright/test');
 
-test('cash close retains observed values and previews the selected account',async({page})=>{
+test('cash close retains observed values and distinguishes current balance from the count date',async({page})=>{
  let saved;
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url());let body=[];
@@ -21,10 +21,12 @@ test('cash close retains observed values and previews the selected account',asyn
  const drawer=page.locator('.workspace-drawer');
  await drawer.getByLabel('Counted Amount',{exact:true}).fill('4980');
  await drawer.getByLabel('Notes',{exact:true}).fill('Observed amount from the physical count.');
- await expect(drawer.getByText('Short -20.00',{exact:true})).toBeVisible();
+ await expect(drawer.getByText(/Current book balance: P5,000.00/)).toBeVisible();
  await drawer.getByRole('combobox',{name:/^Account\b/}).selectOption('102');
  await expect(drawer.getByRole('heading',{name:'Practice Bank Close',exact:true})).toBeVisible();
- await expect(drawer.getByText('Short -5020.00',{exact:true})).toBeVisible();
+ await expect(drawer.getByText(/Current book balance: P10,000.00/)).toBeVisible();
+ await drawer.getByLabel('Date',{exact:true}).fill('2026-10-31');
+ await expect(drawer.getByText(/Short |Expected:|Opening:/)).toHaveCount(0);
  await drawer.getByRole('button',{name:'Save Count',exact:true}).click();
- await expect.poll(()=>saved).toMatchObject({financial_account_id:102,actual_counted:4980,notes:'Observed amount from the physical count.'});
+ await expect.poll(()=>saved).toMatchObject({financial_account_id:102,actual_counted:4980,reconciliation_date:'2026-10-31',notes:'Observed amount from the physical count.'});
 });
