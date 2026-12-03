@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
-import { Suspense } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import AccessibilityEnhancer from '../AccessibilityEnhancer';
 import ExternalOwnershipBoundary from '../ExternalOwnershipBoundary';
 import Header from '../Header';
@@ -14,6 +14,25 @@ export default function AppFrame({ children }) {
   const pathname = usePathname();
   const { loaded, user } = useAppShell();
   const isAuthenticationRoute = pathname === '/login';
+  const contentRef = useRef(null);
+  const positions = useRef(new Map());
+  const previousPath = useRef(pathname);
+  const returning = useRef(false);
+  const previousUser = useRef(null);
+
+  useEffect(() => {
+    const back = () => { returning.current = true; };
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
+  useLayoutEffect(() => {
+    if (!contentRef.current) return;
+    if (previousUser.current !== user?.id) positions.current.clear();
+    previousUser.current = user?.id;
+    contentRef.current.scrollTop = returning.current ? positions.current.get(pathname) || 0 : 0;
+    returning.current = false;
+    previousPath.current = pathname;
+  }, [pathname, loaded, user?.id]);
 
   if (isAuthenticationRoute) {
     return (
@@ -43,7 +62,7 @@ export default function AppFrame({ children }) {
         <div className="main-shell">
           <Header />
           <Suspense fallback={null}><SectionNavigation /></Suspense>
-          <div className="shell-content">
+          <div className="shell-content" ref={contentRef} onScroll={event => positions.current.set(previousPath.current, event.currentTarget.scrollTop)}>
             <main id="main-content" className="main" data-route={pathname} tabIndex="-1">
               <RouteGuard>
                 <ExternalOwnershipBoundary>{children}</ExternalOwnershipBoundary>
