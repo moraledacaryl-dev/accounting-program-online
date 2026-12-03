@@ -27,6 +27,7 @@ body:has(.app-shell) { height:100dvh; overflow:hidden; }
 .main .dashboard-hero { align-items:flex-start; }
 .main :is(button,a):hover { transform:none; }
 .shell-content:focus-visible { outline:3px solid #397450; outline-offset:-3px; }
+.app-shell :is(button,a,input,select,textarea):focus { outline:3px solid #397450; outline-offset:2px; }
 @media(max-width:1000px) {
   .app-shell { grid-template-columns:minmax(0,1fr); }
   .app-shell > .main-shell { grid-column:1; }
