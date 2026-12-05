@@ -32,9 +32,19 @@ async function exercise(page,lesson,guided=true,expectedPassed=true){
   });
   await page.evaluate(({code,target})=>{const found=new Function(code+';return trainingTargets(arguments[0]);')(target).find(node=>node.checkVisibility({checkVisibilityCSS:true}));if(found)found.setAttribute('data-test-training-target','1');},{code:targetCode,target:step.target});
   const control=page.locator('[data-test-training-target="1"]').first();
+  // Independent practice has no guide-step acknowledgement. Wait for the
+  // actual save/refusal before asking the server to assess that saved evidence.
+  const outcome=step.outcome ? page.waitForResponse(response=>{
+   const path=new URL(response.url()).pathname.replace(/\/$/,'');
+   const expected=('/api'+step.outcome).replace(/\/$/,'');
+   const parts=expected.split('*');
+   const matches=parts.length===1 ? path===expected : path.startsWith(parts[0])&&path.endsWith(parts[parts.length-1]);
+   return matches&&response.request().method()===(step.outcome_method||'POST')&&(step.outcome_status?response.status()===step.outcome_status:response.status()>=200&&response.status()<300);
+  }) : null;
   if(step.event==='input')await control.fill(String(step.value));
   else if(step.event==='change')await control.selectOption(String(step.value));
   else await control.click();
+  if(outcome)await outcome;
   if(guided && index+1<lesson.steps.length)await expect(page.locator('.accounting-training-coach-label')).toContainText(`Action ${index+2} of`,{timeout:10000});
  }
  if(!guided && lesson.steps.length)await page.getByRole('button',{name:'Show guide',exact:true}).click();
@@ -62,6 +72,16 @@ test('employee onboarding, responsive course and private trainer roster',async({
  await page.reload();await expect(page.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible();
  await page.goto('/training/management');
  await expect(page.getByLabel('Trainer access code',{exact:true})).toBeVisible();
+});
+
+test('assessment waits for a delayed actual permission refusal',async({page})=>{
+ await page.route('**/api/cashflow/transactions',async route=>{
+  if(route.request().method()==='POST')await new Promise(resolve=>setTimeout(resolve,1000));
+  await route.continue();
+ });
+ await page.goto('/training');await trainingApi(page,'enrol',{name:'Fictional delayed refusal learner',role:'auditor'});
+ const lesson=fixtures.lessons.find(row=>row.id==='cashier-authority');
+ await start(page,lesson);await exercise(page,lesson);
 });
 
 for(const lesson of fixtures.lessons)test('real saved work: '+lesson.id,async({page})=>{
