@@ -12,7 +12,8 @@ body:has(.accounting-training-banner) .workspace-drawer-backdrop{top:54px}
 
 
 /* Wide workspaces reserve a rail; the guide never covers a work control. */
-@media(min-width:1100px){body:has(.accounting-training-coach) .app-shell{margin-right:404px;min-width:0}body:has(.accounting-training-coach){padding-bottom:24px}.accounting-training-coach.is-floating,.accounting-training-coach.is-docked{top:66px!important;bottom:12px!important;left:auto!important;right:12px!important;width:380px!important;max-height:calc(100dvh - 78px)!important;box-shadow:0 5px 20px #122d3614}}
+@media(min-width:1440px){body:has(.accounting-training-coach) .app-shell{margin-right:404px;min-width:0}body:has(.accounting-training-coach){padding-bottom:24px}.accounting-training-coach.is-floating,.accounting-training-coach.is-docked{top:66px!important;bottom:12px!important;left:auto!important;right:12px!important;width:380px!important;max-height:calc(100dvh - 78px)!important;box-shadow:0 5px 20px #122d3614}}
 .accounting-training-coach-label{font-size:13px}.accounting-training-coach .accounting-training-help,.accounting-training-recovery button,.accounting-training-recovery a{font-size:14px}.accounting-training-coach summary{min-height:44px;display:flex;align-items:center}.accounting-training-coach button:focus-visible{outline:3px solid #ba6223;outline-offset:3px}
 
-@media(min-width:1100px){body:has(.accounting-training-coach) .app-shell{width:calc(100% - 404px)!important;max-width:calc(100% - 404px)!important}}
+@media(min-width:1440px){body:has(.accounting-training-coach) .app-shell{width:calc(100% - 404px)!important;max-width:calc(100% - 404px)!important}}
+@media(min-width:1440px){body:has(.accounting-training-coach) .workspace-drawer-backdrop,body:has(.accounting-training-coach) .modal-backdrop{right:404px}body:has(.accounting-training-coach) .workspace-drawer{width:min(720px,100%)}}
