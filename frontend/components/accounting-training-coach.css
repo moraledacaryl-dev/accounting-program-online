@@ -9,3 +9,8 @@ body:has(.accounting-training-banner) .workspace-drawer-backdrop{top:54px}
 .accounting-training-coach button.accounting-training-check{background:#23593f!important;color:white!important;border-color:#23593f!important}
 .accounting-training-coach button.accounting-training-text-button{background:transparent!important;border:0!important;padding:3px 0!important;color:#215d43!important}
 .accounting-training-network-notice{position:fixed;inset:68px 16px auto auto;width:min(420px,calc(100vw - 32px));z-index:24000;padding:20px;border:1px solid #b57b42;border-radius:8px;background:#fff9ee;color:#173c30;box-shadow:0 12px 40px #122d3633}
+
+
+/* Wide workspaces reserve a rail; the guide never covers a work control. */
+@media(min-width:1100px){body:has(.accounting-training-coach) .app-shell{margin-right:404px;min-width:0}body:has(.accounting-training-coach){padding-bottom:24px}.accounting-training-coach.is-floating,.accounting-training-coach.is-docked{top:66px!important;bottom:12px!important;left:auto!important;right:12px!important;width:380px!important;max-height:calc(100dvh - 78px)!important;box-shadow:0 5px 20px #122d3614}}
+.accounting-training-coach-label{font-size:13px}.accounting-training-coach .accounting-training-help,.accounting-training-recovery button,.accounting-training-recovery a{font-size:14px}.accounting-training-coach summary{min-height:44px;display:flex;align-items:center}.accounting-training-coach button:focus-visible{outline:3px solid #ba6223;outline-offset:3px}
