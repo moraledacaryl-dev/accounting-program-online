@@ -12,14 +12,14 @@ def sources():
     for folder in ('app','components','lib'):
         files.extend(path for path in (ROOT/'frontend'/folder).rglob('*.js')
             if 'training' not in path.relative_to(ROOT).as_posix().lower())
-    files.extend(ROOT/name for name in ('frontend/package-lock.json','backend/requirements.lock.txt','frontend/next.config.js','backend/training-requirements.txt'))
+    files.extend(ROOT/name for name in ('frontend/app/workspace-navigation.css','frontend/package-lock.json','backend/requirements.lock.txt','frontend/next.config.js','backend/training-requirements.txt'))
     return {path.relative_to(ROOT).as_posix():digest(path) for path in sorted(files)}
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--record-reviewed-source',action='store_true');args=parser.parse_args()
     actual=sources()
     if args.record_reviewed_source:
         CONTRACT.parent.mkdir(parents=True,exist_ok=True)
-        CONTRACT.write_text(json.dumps({'accounting_baseline':'61201922deb6a719369ef58747b63b1db0eba6e0','curriculum_version':'2026.11.28.2','reviewed_training_ui_fixes':['cash-count form retains and submits actual entered count','folio route reads Next dynamic parameters through useParams'],'files':actual},indent=2)+'\n')
+        CONTRACT.write_text(json.dumps({'accounting_baseline':'cacbfb880c06598a265ba14c9ebeadd679f838de','curriculum_version':'2026.11.28.2','reviewed_training_ui_fixes':['cash-count form retains and submits actual entered count','folio route reads Next dynamic parameters through useParams'],'files':actual},indent=2)+'\n')
     else:
         expected=json.loads(CONTRACT.read_text())['files']
         changed=sorted(name for name in set(expected)|set(actual) if expected.get(name)!=actual.get(name))
