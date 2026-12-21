@@ -147,7 +147,13 @@ export default function Sidebar() {
     } catch {
       // Route-aware state still updates.
     }
-    window.requestAnimationFrame(() => activeItemRef.current?.scrollIntoView({ block: 'nearest' }));
+    window.requestAnimationFrame(() => {
+      const pane = scrollRef.current, active = activeItemRef.current;
+      if (!pane || !active || !active.getClientRects().length) return;
+      const item = active.getBoundingClientRect(), viewport = pane.getBoundingClientRect();
+      if (item.top < viewport.top) pane.scrollTop -= viewport.top - item.top;
+      else if (item.bottom > viewport.bottom) pane.scrollTop += item.bottom - viewport.bottom;
+    });
   }, [pathname, routeGroupId, closeMobileNav]);
 
   useEffect(() => {
