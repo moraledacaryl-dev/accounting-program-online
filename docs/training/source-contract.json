@@ -337,7 +337,7 @@
     "frontend/lib/supplierCreditApi.js": "8b6b034f7518cf245c19f4b70e6953e23d3113e6a37bb537e933cb1b406142ca",
     "frontend/lib/useCurrentUser.js": "c1fd578ae3133d171c7124e2d72954084951e195b9cd705f4c29eceba4a12971",
     "frontend/next.config.js": "a5dd90be3d88cdbdde673e1528bcdda089b31a2c5744ce9fbcc7157336c1e13a",
-    "frontend/package-lock.json": "0912077df6d4f7995c8cbe10540107c442ab35258ea7835cb0ba1556327a5d66",
+    "frontend/package-lock.json": "cd7767a125cfb547785f41358c23fbcb98b073cc77a782e57a0f8c1d4beddfc3",
     "shared/module_index.json": "e8769b0f25bf5c6f9b81365f2b20bf8c5864bc6d51e0c52ca5c6144399017852",
     "shared/taxonomy.json": "392f7594108da42451bd5868bae1b52e30e6194ca1a2de5c33e0ceda63415908"
   }
