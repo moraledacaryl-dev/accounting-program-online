@@ -72,6 +72,7 @@ test('reports show keyboard focus and announce successful refresh', async ({ pag
   await mockReports(page);
   await page.goto('/reports');
   const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+  await page.bringToFront();
   await refresh.focus();
   const outline = await refresh.evaluate((node) => getComputedStyle(node).outlineStyle);
   expect(outline).not.toBe('none');
