@@ -56,10 +56,15 @@ test('employee onboarding, responsive course and private trainer roster',async({
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  await page.getByRole('button',{name:'Record money actually received',exact:true}).click();
+ // First launch may still be creating the fictional practice database on a cold native runner.
+ // Require the real start response and guided screen before proceeding.
+ const started=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/training/start'&&response.request().method()==='POST',{timeout:20000});
  await page.getByRole('button',{name:'Start guided practice',exact:true}).click();
- await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible();
+ expect((await started).ok()).toBe(true);
+ await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible({timeout:15000});
  await exercise(page,fixtures.lessons.find(row=>row.id==='receipt'));
- await page.reload();await expect(page.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible();
+ await page.reload();
+ await expect(page.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible({timeout:15000});
  await page.goto('/training/management');
  await expect(page.getByLabel('Trainer access code',{exact:true})).toBeVisible();
 });

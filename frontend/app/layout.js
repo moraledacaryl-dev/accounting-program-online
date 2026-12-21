@@ -62,6 +62,7 @@ import './sidebar.css';
 import './shell-controls.css';
 import './event-calendar-mobile.css';
 import './accounting-workspace.css';
+import './workspace-navigation.css';
 import AccountingTrainingBoundary from '../components/AccountingTrainingBoundary';
 import ConfirmActionProvider from '../components/ConfirmActionProvider';
 import InputActionProvider from '../components/InputActionProvider';
