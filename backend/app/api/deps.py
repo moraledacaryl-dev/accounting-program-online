@@ -86,7 +86,7 @@ def _enforce_external_ownership(request: Request, user: User):
     )
 
 
-def get_current_user(
+def get_password_session_user(
     request: Request,
     db: Session = Depends(get_db),
     bearer_token: str | None = Depends(oauth2_scheme),
@@ -109,7 +109,24 @@ def get_current_user(
     user = db.query(User).filter(User.username == username, User.is_active == True).first()
     if not user:
         raise credentials_exception
+    if payload.get("sv", 0) != user.session_version:
+        raise credentials_exception
     _enforce_external_ownership(request, user)
+    return user
+
+
+def get_current_user(
+    request: Request,
+    db: Session = Depends(get_db),
+    bearer_token: str | None = Depends(oauth2_scheme),
+    cookie_token: str | None = Cookie(default=None, alias=settings.auth_cookie_name),
+):
+    user = get_password_session_user(request, db, bearer_token, cookie_token)
+    if user.must_change_password:
+        raise HTTPException(
+            status_code=428,
+            detail={"code": "password_change_required", "message": "Change your temporary password before continuing."},
+        )
     return user
 
 

@@ -16,6 +16,8 @@ class User(Base, TimestampMixin):
     hashed_password: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(50), default='admin', index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default='false')
+    session_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
     user_roles: Mapped[list["UserRole"]] = relationship(back_populates='user', cascade='all, delete-orphan')
     permission_overrides: Mapped[list["UserPermissionOverride"]] = relationship(back_populates='user', cascade='all, delete-orphan')
 
