@@ -13,7 +13,7 @@ import { useAppShell } from './AppShellContext';
 export default function AppFrame({ children }) {
   const pathname = usePathname();
   const { loaded, user } = useAppShell();
-  const isAuthenticationRoute = pathname === '/login';
+  const isAuthenticationRoute = pathname === '/login' || pathname === '/change-password' || user?.must_change_password;
   const contentRef = useRef(null);
   const positions = useRef(new Map());
   const previousPath = useRef(pathname);
