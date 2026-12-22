@@ -40,6 +40,9 @@ async function request(path, init = {}) {
   if (res.status === 401 && !CSRF_EXEMPT_PATHS.has(path) && typeof window !== 'undefined') {
     window.dispatchEvent(new Event('accounting:session-expired'));
   }
+  if (res.status === 428 && data?.detail?.code === 'password_change_required' && typeof window !== 'undefined' && window.location.pathname !== '/change-password') {
+    window.location.replace('/change-password');
+  }
   if (!res.ok) {
     const error = new Error(readApiMessage(data?.detail || data?.message || data?.error || data) || 'Request failed');
     error.status = res.status;
@@ -68,6 +71,7 @@ export { API_BASE, request, readApiMessage };
 
 export const bootstrap = () => request('/auth/bootstrap', { method: 'POST' });
 export const login = (payload) => request('/auth/login', { method: 'POST', body: JSON.stringify(payload) });
+export const changePassword = (payload) => request('/auth/change-password', { method: 'POST', body: JSON.stringify(payload) });
 export const logout = () => request('/auth/logout', { method: 'POST' });
 export const me = () => request('/auth/me');
 
