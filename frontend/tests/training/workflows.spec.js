@@ -13,7 +13,7 @@ async function start(page,lesson,mode='guided',exam_id){
  const result=await trainingApi(page,'start',{lesson_id:lesson.id,mode,exam_id});
  await page.evaluate(id=>{sessionStorage.setItem('accounting-training-attempt',id);localStorage.setItem('accounting-training-attempt',id);},result.attempt_id);
  await page.goto(result.lesson.route);
- await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible({timeout:20000});
  return result;
 }
 async function exercise(page,lesson,guided=true,expectedPassed=true){
@@ -41,11 +41,18 @@ async function exercise(page,lesson,guided=true,expectedPassed=true){
  const coach=page.getByRole('complementary',{name:'Your training task'});
  if(lesson.practical_question)await coach.getByLabel(lesson.practical_question,{exact:true}).fill(lesson.observation);
  await coach.getByLabel(lesson.question,{exact:true}).fill(lesson.answer);
+ // The native runtime may take several seconds to verify saved business evidence.
+ // Require the actual server result; an incorrect result still fails immediately.
+ const checked=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/training/check'&&response.request().method()==='POST',{timeout:30000});
  await coach.getByRole('button',{name:'Check my work',exact:true}).click();
- if(expectedPassed)await expect(coach.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible();
+ const response=await checked;
+ expect(response.ok(),`${lesson.id}: check HTTP ${response.status()}`).toBe(true);
+ const result=await response.json();
+ expect(result.passed,`${lesson.id}: ${result.message}`).toBe(expectedPassed);
+ if(expectedPassed)await expect(coach.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible({timeout:20000});
  else {
   await expect(coach.getByRole('heading',{name:'Task passed',exact:true})).toHaveCount(0);
-  await expect(coach.getByText(/You used guidance in this independent attempt/)).toBeVisible();
+  await expect(coach.getByText(/You used guidance in this independent attempt/)).toBeVisible({timeout:20000});
  }
 }
 
@@ -110,7 +117,7 @@ test('independent work rejects wrong names and releases hints only after recordi
 });
 
 test('full duty certification, saved final answers, trainer review and immutable retakes',async({page})=>{
- test.setTimeout(180000);
+ test.setTimeout(420000);
  await page.goto('/training');await trainingApi(page,'enrol',{name:'Fictional certified auditor',role:'auditor'});
  const lessons=fixtures.lessons.filter(row=>row.roles.includes('auditor'));
  for(const lesson of lessons)for(const mode of ['guided','assisted','independent']){
@@ -126,8 +133,8 @@ test('full duty certification, saved final answers, trainer review and immutable
  }
  await page.goto('/training/assessments?exam='+final.exam.id);
  for(const [id,answer] of Object.entries(final.answers))await page.locator(`[data-training-question="${id}"]`).fill(String(answer));
- await expect(page.getByText('Answers saved',{exact:true})).toBeVisible();
- await page.reload();for(const [id,answer] of Object.entries(final.answers))await expect(page.locator(`[data-training-question="${id}"]`)).toHaveValue(String(answer));
+ await expect(page.getByText('Answers saved',{exact:true})).toBeVisible({timeout:20000});
+ await page.reload();for(const [id,answer] of Object.entries(final.answers))await expect(page.locator(`[data-training-question="${id}"]`)).toHaveValue(String(answer),{timeout:20000});
  await page.getByRole('button',{name:'Submit final check',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Final check passed',exact:true})).toBeVisible();
  await expect(page.getByText('TRAINING-'+final.exam.id,{exact:true})).toBeVisible();
