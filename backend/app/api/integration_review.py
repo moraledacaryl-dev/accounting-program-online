@@ -19,6 +19,8 @@ from app.services.integration_review_service import (
     summary,
 )
 from app.services.inventory_integration_adapter import normalize_inventory_review_payload
+from app.services.expected_delivery_reference import is_delivery_payload, is_delivery_row, event_type, loads, COD_PAYMENT, COD_RECEIVED
+from app.api import deps
 from app.services.inventory_journal_proof import inventory_journal_proof
 from app.services.integration_linkage_audit_service import accepted_linkage_audit
 
@@ -39,6 +41,17 @@ def require_service_integration_key(
     return True
 
 
+def _private_delivery_access(db,user):
+    return getattr(user,'role',None) in {'owner','admin'} or bool({'integrations.manage','*'} & deps.get_user_permission_keys(db,user))
+
+
+def _require_delivery_access(db,user,item_id):
+    row=get_item(db,item_id)
+    if is_delivery_row(row) and not _private_delivery_access(db,user):
+        raise HTTPException(404,'Review item not found.')
+    return row
+
+
 def _create(payload: IntegrationReviewCreate, db: Session):
     try:
         payload = normalize_inventory_review_payload(db, payload)
@@ -55,6 +68,8 @@ def intake(
     user=Depends(require_any_permissions('integrations.manage', 'integrations.sync')),
 ):
     """Interactive/manual intake retained for authorized Accounting users."""
+    if is_delivery_payload(payload):
+        raise HTTPException(403,'Expected-delivery evidence must arrive from Inventory service intake.')
     return _create(payload, db)
 
 
@@ -97,7 +112,7 @@ def list_items(
         source_app=source_app,
         financial_effect=financial_effect,
         q=q,
-        limit=limit,
+        limit=limit, include_private_deliveries=_private_delivery_access(db,user),
     )
 
 
@@ -115,7 +130,7 @@ def list_items_page(
     """Read-only stable page of actionable/review history, with full filtered total."""
     return paginated_review_items(
         db, status=status, source_app=source_app, financial_effect=financial_effect,
-        q=q, page=page, page_size=page_size,
+        q=q, page=page, page_size=page_size, include_private_deliveries=_private_delivery_access(db,user),
     )
 
 
@@ -124,7 +139,7 @@ def get_summary(
     db: Session = Depends(get_db),
     user=Depends(require_any_permissions('review_inbox.view', 'integrations.view', 'approvals.view')),
 ):
-    return summary(db)
+    return summary(db,include_private_deliveries=_private_delivery_access(db,user))
 
 
 @router.get('/accepted-linkage-audit')
@@ -135,7 +150,7 @@ def get_accepted_linkage_audit(
     user=Depends(require_any_permissions('integrations.view', 'approvals.view')),
 ):
     """Read-only accepted Accounting record linkage diagnostics; no source polling."""
-    return accepted_linkage_audit(db, source_app=source_app, finding_limit=finding_limit)
+    return accepted_linkage_audit(db, source_app=source_app, finding_limit=finding_limit, include_private_deliveries=_private_delivery_access(db,user))
 
 
 @router.get('/{item_id}')
@@ -145,7 +160,7 @@ def detail(
     user=Depends(require_any_permissions('review_inbox.view', 'integrations.view', 'approvals.view')),
 ):
     try:
-        return _serialize(get_item(db, item_id))
+        return _serialize(_require_delivery_access(db,user,item_id),db)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
 
@@ -158,6 +173,9 @@ def accept(
     user=Depends(require_permissions('review_inbox.act')),
 ):
     try:
+        row=_require_delivery_access(db,user,item_id)
+        if is_delivery_row(row) and event_type(loads(row.payload_json)) in {COD_PAYMENT,COD_RECEIVED} and getattr(user,'role',None) not in {'owner','admin'}:
+            raise HTTPException(403,'Owner authorization is required for COD reconciliation.')
         return accept_item(db, item_id, payload, getattr(user, 'username', None))
     except ValueError as exc:
         db.rollback()
@@ -172,6 +190,7 @@ def reject(
     user=Depends(require_permissions('review_inbox.act')),
 ):
     try:
+        _require_delivery_access(db,user,item_id)
         return reject_item(db, item_id, payload.reason, getattr(user, 'username', None))
     except ValueError as exc:
         db.rollback()
@@ -186,6 +205,7 @@ def retry(
     user=Depends(require_permissions('integrations.manage')),
 ):
     try:
+        _require_delivery_access(db,user,item_id)
         return retry_item(db, item_id, getattr(user, 'username', None))
     except ValueError as exc:
         db.rollback()

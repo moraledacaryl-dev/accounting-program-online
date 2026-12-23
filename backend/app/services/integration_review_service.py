@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.models.entities import FinancialAccount, IntegrationReviewItem, JournalEntry, JournalLine, Payable, Receivable
@@ -18,6 +19,7 @@ from app.services.cashflow_service import FINANCIAL_ACCOUNT_TYPES, create_money_
 from app.services.account_mapping_service import resolve_record_accounts
 from app.services.payable_adjustment_service import apply_purchase_return_adjustment
 from app.services.journal_integrity_service import money, validate_journal
+from app.services.expected_delivery_reference import (PRIVATE_TYPES, is_delivery_payload, is_delivery_row, normalize_delivery, same_delivery, preview_delivery, staff_purchase_duplicate)
 
 ALLOWED_EFFECTS = {
     'cash_in', 'cash_out', 'journal_only', 'receivable', 'payable', 'payable_adjustment',
@@ -162,8 +164,8 @@ def validate_review_payload(db: Session, payload: IntegrationReviewCreate | dict
     }
 
 
-def _serialize(row: IntegrationReviewItem) -> dict:
-    return {
+def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
+    result = {
         'id': row.id,
         'source_app': row.source_app,
         'source_event_id': row.source_event_id,
@@ -191,16 +193,28 @@ def _serialize(row: IntegrationReviewItem) -> dict:
         'correlation_id': row.correlation_id,
         'created_at': row.created_at.isoformat() if row.created_at else None,
     }
+    if db is not None and is_delivery_row(row):
+        result['delivery_reconciliation'] = preview_delivery(db,row)
+    return result
 
 
 def create_review_item(db: Session, payload: IntegrationReviewCreate):
+    private_delivery = is_delivery_payload(payload)
+    if private_delivery:
+        payload = normalize_delivery(payload)
     validation = validate_review_payload(db, payload)
     source_app = payload.source_app.strip().lower()
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
     if existing:
-        return _serialize(existing)
+        if private_delivery and not same_delivery(existing,payload):
+            raise ValueError('Expected-delivery receipt identity was reused with different evidence.')
+        if is_delivery_row(existing) and not private_delivery:
+            raise ValueError('Reserved expected-delivery identity.')
+        return _serialize(existing,db if private_delivery else None)
 
+    if private_delivery and staff_purchase_duplicate(db,payload):
+        raise ValueError('Staff purchase receipt/payment reference already belongs to another review; investigate before resubmitting.')
     source_match = db.query(IntegrationReviewItem).filter(
         IntegrationReviewItem.source_app == source_app,
         IntegrationReviewItem.source_event_id == payload.source_event_id,
@@ -227,7 +241,16 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate):
         correlation_id=payload.correlation_id,
     )
     db.add(row)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        if private_delivery:
+            existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
+            if existing and same_delivery(existing,payload):
+                return _serialize(existing,db)
+            raise ValueError('Expected-delivery identity conflicts with existing receipt evidence.') from None
+        raise
     record_audit(
         db,
         entity_type='integration_review_item',
@@ -239,7 +262,7 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate):
     )
     db.commit()
     db.refresh(row)
-    return _serialize(row)
+    return _serialize(row,db if private_delivery else None)
 
 
 def _staff_payroll_approval_has_paid_partner(db: Session, row: IntegrationReviewItem) -> bool:
@@ -275,13 +298,15 @@ def _staff_payroll_superseded_paid_ids(rows: list[IntegrationReviewItem]) -> set
     }
 
 
-def _visible_review_query(db: Session, *, status=None, source_app=None, financial_effect=None, q=None):
+def _visible_review_query(db: Session, *, status=None, source_app=None, financial_effect=None, q=None, include_private_deliveries=True):
     """Apply source filters and Staff lifecycle visibility *before* pagination.
 
     A query-level exclusion prevents hidden Approved / superseded Paid rows
     from consuming page slots or corrupting the reported filtered total.
     """
     query = db.query(IntegrationReviewItem)
+    if not include_private_deliveries:
+        query = query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES))
     if status:
         query = query.filter(IntegrationReviewItem.status == status)
     if source_app:
@@ -333,14 +358,14 @@ def actionable_review_count(db: Session) -> int:
 
 def paginated_review_items(
     db: Session, *, status=None, source_app=None, financial_effect=None,
-    q=None, page: int = 1, page_size: int = 25,
+    q=None, page: int = 1, page_size: int = 25, include_private_deliveries=True,
 ):
     """Page actual visible rows in stable descending ID order; read only."""
     if page < 1 or page_size < 1 or page_size > 100:
         raise ValueError('Invalid page or page_size.')
     base = _visible_review_query(
         db, status=status, source_app=source_app,
-        financial_effect=financial_effect, q=q,
+        financial_effect=financial_effect, q=q, include_private_deliveries=include_private_deliveries,
     )
     total = base.count()
     rows = (
@@ -351,7 +376,7 @@ def paginated_review_items(
         .all()
     )
     return {
-        'items': [_serialize(row) for row in rows],
+        'items': [_serialize(row,db) for row in rows],
         'page': page,
         'page_size': page_size,
         'total': total,
@@ -362,11 +387,11 @@ def paginated_review_items(
     }
 
 
-def list_review_items(db: Session, *, status=None, source_app=None, financial_effect=None, q=None, limit=200):
+def list_review_items(db: Session, *, status=None, source_app=None, financial_effect=None, q=None, limit=200, include_private_deliveries=True):
     """Legacy list response retained for API consumers, with correct visibility."""
     base = _visible_review_query(
         db, status=status, source_app=source_app,
-        financial_effect=financial_effect, q=q,
+        financial_effect=financial_effect, q=q, include_private_deliveries=include_private_deliveries,
     )
     rows = (
         base.options(selectinload(IntegrationReviewItem.proposed_account))
@@ -374,7 +399,7 @@ def list_review_items(db: Session, *, status=None, source_app=None, financial_ef
         .limit(limit)
         .all()
     )
-    return [_serialize(row) for row in rows]
+    return [_serialize(row,db) for row in rows]
 
 
 # This view describes records RECEIVED by Accounting. Without producer-side
@@ -479,8 +504,11 @@ def delivery_evidence(rows, *, now=None) -> dict:
     }
 
 
-def summary(db: Session):
-    rows = db.query(IntegrationReviewItem).all()
+def summary(db: Session, *, include_private_deliveries=True):
+    query=db.query(IntegrationReviewItem)
+    if not include_private_deliveries:
+        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES))
+    rows=query.all()
     superseded_paid_ids = _staff_payroll_superseded_paid_ids(rows)
     # Resolve Approved/Paid partners from one snapshot, avoiding per-row SQL.
     paid_staff_entity_ids = {
@@ -608,9 +636,39 @@ def _current_validation(db: Session, row: IntegrationReviewItem, *, selected_acc
 def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None):
     row = _locked_item(db, item_id)
     if row.status == 'accepted':
-        return _serialize(row)
+        return _serialize(row,db if is_delivery_row(row) else None)
     if row.status != 'ready_for_review':
         raise ValueError('Only validated items ready for review can be accepted.')
+
+    if is_delivery_row(row):
+        if row.financial_effect != 'reference_only' or row.amount != 0 or row.proposed_account_id:
+            raise ValueError('Invalid expected-delivery reference; no financial posting permitted.')
+        if decision.account_id or decision.actual_amount_paid is not None:
+            raise ValueError('Delivery reconciliation cannot specify a new account or cash amount.')
+        result = preview_delivery(db,row,lock=True)
+        if not result.get('can_link'):
+            raise ValueError(result['message'])
+        if decision.original_payment_id != result['original_transaction_id']:
+            raise ValueError('Confirm the exact original Accounting payment shown in the review.')
+        status={'matched_cod_payment':'linked_cod_payment','matched_cod_receipt':'linked_cod_receipt'}.get(result.get('status'),'linked_original_payment')
+        result={**result,'status':status,'can_link':False,'review_note':decision.notes}
+        validation=_loads(row.validation_json)
+        row.validation_json=json.dumps({**validation,'result':'reference_linked','delivery_reconciliation':result})
+        row.status='accepted'
+        row.reviewed_by=username
+        row.reviewed_at=_now_iso()
+        row.rejection_reason=None
+        db.add(row); db.flush()
+        record_audit(db,entity_type='integration_review_item',entity_id=row.id,
+                     action='original_prepaid_payment_linked',user=_actor(username),
+                     after={'original_transaction_id':result['original_transaction_id'],
+                            'accepted_value':result['accepted_value'],'financial_effect':'reference_only'},
+                     source_app=row.source_app,correlation_id=row.correlation_id)
+        db.commit(); db.refresh(row)
+        return _serialize(row,db)
+
+    if decision.original_payment_id is not None:
+        raise ValueError('Original payment references are supported only for expected deliveries.')
 
     # Reviewers may replace an outdated source-proposed cash account.
     # Validate the actual reviewer selection before any financial posting.
@@ -984,7 +1042,9 @@ def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, 
 
 
 def reject_item(db: Session, item_id: int, reason: str | None, username: str | None):
-    row = get_item(db, item_id)
+    row = _locked_item(db, item_id)
+    if is_delivery_row(row):
+        raise ValueError('Expected delivery evidence must remain in reconciliation review; resolve payment evidence instead.')
     if row.status == 'accepted':
         raise ValueError('Accepted items cannot be rejected; reverse the accepted accounting record instead.')
     before = {'status': row.status}
@@ -1011,7 +1071,9 @@ def reject_item(db: Session, item_id: int, reason: str | None, username: str | N
 
 
 def retry_item(db: Session, item_id: int, username: str | None):
-    row = get_item(db, item_id)
+    row = _locked_item(db, item_id)
+    if is_delivery_row(row):
+        raise ValueError('Expected delivery evidence is immutable; refresh reconciliation review rather than retry processing.')
     if row.status not in {'validation_failed', 'rejected'}:
         raise ValueError('Only failed or rejected items can be retried.')
     validation = _current_validation(db, row)

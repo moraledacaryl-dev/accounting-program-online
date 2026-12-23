@@ -1,0 +1,86 @@
+[
+  {
+    "source_app": "operations",
+    "source_event_id": "staff-supply-purchase:1:owner-approved",
+    "source_entity_type": "staff_supply_purchase",
+    "source_entity_id": "1",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "staff_supply_purchase",
+      "target_id": "1",
+      "payment_review_status": "pending_staff_reimbursement_review",
+      "actual_amount": "109.00"
+    },
+    "payload": {
+      "event_type": "procurement.staff_purchase.owner_reviewed",
+      "aggregate_type": "staff_supply_purchase",
+      "aggregate_id": "1",
+      "data": {
+        "staff_purchase_id": "1",
+        "submitted_by_operations_user_id": 2,
+        "submitted_by_name": "Staff 1",
+        "reviewed_by_owner_id": 1,
+        "reviewed_by_owner_name": "Owner",
+        "reviewed_at": "2026-12-23T20:51:40.437827+00:00",
+        "paid": true,
+        "actual_amount": "109.00",
+        "supplier_name": "Synthetic seller",
+        "receipt_reference": "SYNTHETIC-STAFF-RECEIPT",
+        "item_description": "Synthetic soap and towels",
+        "payment_reference": "SYNTHETIC-STAFF-PAYMENT",
+        "owner_review_note": "Synthetic approved",
+        "currency": "PHP",
+        "reconciliation_status": "pending_staff_reimbursement_review"
+      }
+    },
+    "idempotency_key": "staff-supply-purchase:1:owner-approved",
+    "correlation_id": "staff-supply-purchase:1:owner-approved"
+  },
+  {
+    "source_app": "operations",
+    "source_event_id": "staff-supply-purchase:2:owner-approved",
+    "source_entity_type": "staff_supply_purchase",
+    "source_entity_id": "2",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "staff_supply_purchase",
+      "target_id": "2",
+      "payment_review_status": "pending_supplier_outstanding_review",
+      "actual_amount": "109.00"
+    },
+    "payload": {
+      "event_type": "procurement.staff_purchase.owner_reviewed",
+      "aggregate_type": "staff_supply_purchase",
+      "aggregate_id": "2",
+      "data": {
+        "staff_purchase_id": "2",
+        "submitted_by_operations_user_id": 2,
+        "submitted_by_name": "Staff 1",
+        "reviewed_by_owner_id": 1,
+        "reviewed_by_owner_name": "Owner",
+        "reviewed_at": "2026-12-23T20:51:40.520555+00:00",
+        "paid": false,
+        "actual_amount": "109.00",
+        "supplier_name": "Synthetic unpaid supply",
+        "receipt_reference": "SYNTHETIC-STAFF-RECEIPT",
+        "item_description": "Synthetic soap and towels",
+        "payment_reference": null,
+        "owner_review_note": "Synthetic approved unpaid",
+        "currency": "PHP",
+        "reconciliation_status": "pending_supplier_outstanding_review"
+      }
+    },
+    "idempotency_key": "staff-supply-purchase:2:owner-approved",
+    "correlation_id": "staff-supply-purchase:2:owner-approved"
+  }
+]
