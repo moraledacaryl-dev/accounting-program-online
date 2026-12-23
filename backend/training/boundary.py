@@ -36,7 +36,7 @@ def install_boundary(app, store, root, identity):
                 return denied(exc.status_code, exc.detail)
             # These handlers can send external requests or manage identities/files;
             # they have no employee mutation path in this separate trainer.
-            if any(route.startswith(prefix) for prefix in ('/api/integration/', '/api/integrations/', '/api/setup-imports', '/api/attachments', '/api/seed')):
+            if any(route.startswith(prefix) for prefix in ('/api/integration/', '/api/integrations/', '/api/integration-review/service-intake', '/api/integration-review/service-status', '/api/setup-imports', '/api/attachments', '/api/seed')):
                 return denied(403, 'External delivery, imports and live connections are disabled in training.')
             if method not in {'GET', 'HEAD'}:
                 if attempt['status']=='passed' and route != '/api/auth/logout':

@@ -41,3 +41,11 @@ Version 2026.11.28.2: 35 distinct source-backed lessons in 13 modules.
 | M — BIR books and locked periods | Respect a locked accounting period | Accounting, Manager, Owner |
 
 Each role retains the source Accounting permissions. Three modes use different fictional task values. See TRAINER.md for assessment rules and coverage limits.
+
+### December 24 source-aligned private reference review
+
+Operational baseline a117740c207a16957168477ace41bac3981cae5b. The isolated practice uses actual Accounting Review Inbox controls: prepaid existing payment link and unmatched inspection, owner-confirmed existing staff reimbursement/payable references, and cashier-private visibility. The verifier re-reads the original evidence and checks the business ledger fingerprint unchanged. No second expense, payable or cash movement is created. Refunds and uncertain evidence require separate review; owner follow-up is not approval to pay. Real password-change permissions are preserved in copied application source; training profile and credentials remain independent. No staff, supplier or guest live records are included.
+
+### Approved local video pre-lesson
+
+For each owner-reviewed real-app demonstration, place the approved immutable MP4 in the isolated training data root approved-media directory and add a manifest entry keyed by exact lesson ID, {"approved":true,"file":"lesson.mp4","sha256":"<64 lowercase hex>"}. The trainer must verify footage matches the current real UI and contains only fictional data before adding the entry. Watch, learner declaration, and two server-scored questions precede practice when a valid approved clip is published. The course never claims actual attention or publishes missing clips; unapproved lessons remain guided practice for trainer review. The prelesson result is separate from source-verified practical assessment.

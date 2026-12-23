@@ -27,7 +27,16 @@ export default function RouteGuard({ children }) {
   const { loaded, can, user } = useAppShell();
 
   useEffect(() => {
-    if (!loaded || pathname === '/login') return;
+    if (!loaded) return;
+    if (user?.must_change_password) {
+      if (pathname !== '/change-password') window.location.replace('/change-password');
+      return;
+    }
+    if (pathname === '/change-password' && user) {
+      window.location.replace(defaultRouteForUser(can));
+      return;
+    }
+    if (pathname === '/login') return;
     if (!user) {
       const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       const next = pathname && pathname !== '/' ? `?next=${encodeURIComponent(returnPath)}` : '';
@@ -57,6 +66,11 @@ export default function RouteGuard({ children }) {
     );
   }
 
+  if (user?.must_change_password) {
+    if (pathname === '/change-password') return children;
+    return <section className="section" role="status"><h1>Opening password change</h1><p>Choose a new password before accessing Accounting.</p></section>;
+  }
+  if (pathname === '/change-password' && user) return <section className="section" role="status">Opening Accounting…</section>;
   if (pathHasAccess(pathname, can)) return children;
 
   return (

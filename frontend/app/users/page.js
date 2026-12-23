@@ -67,14 +67,14 @@ export default function UsersPage() {
 
       if (editingId) {
         await updateUser(editingId, payload);
-        setNotice('User updated.');
+        setNotice(payload.password ? 'Temporary password set. Previous sessions have been signed out.' : 'User updated.');
       } else {
         if (!payload.password) {
           setError('Password is required for new users.');
           return;
         }
         await createUser(payload);
-        setNotice('User created.');
+        setNotice('User created. They must choose a new password at their first sign-in.');
       }
 
       setEditingId(null);
@@ -137,14 +137,16 @@ export default function UsersPage() {
                   disabled={!!editingId}
                 />
               </label>
-              <label>Password
+              <label>Temporary password
                 <input
                   type="password"
                   autoComplete="new-password"
                   value={form.password}
                   onChange={(e) => setForm((prev) => ({ ...prev, password: e.target.value }))}
-                  placeholder={editingId ? 'Leave blank to keep current' : 'Required'}
+                  placeholder={editingId ? 'Leave blank to keep current' : 'At least 12 characters'}
+                  minLength={12}
                 />
+                <small>They must change it before opening Accounting. Share it privately.</small>
               </label>
               <label>Full Name
                 <input value={form.full_name} onChange={(e) => setForm((prev) => ({ ...prev, full_name: e.target.value }))} />
@@ -203,7 +205,7 @@ export default function UsersPage() {
                       ? row.roles.map((item) => roleById.get(item.id)?.name || item.name || item.code).join(', ')
                       : '-'}
                   </td>
-                  <td>{row.is_active ? 'Active' : 'Inactive'}</td>
+                  <td>{row.is_active ? (row.must_change_password ? 'Password change required' : 'Active') : 'Inactive'}</td>
                   <td><button type="button" className="secondary" onClick={() => editUser(row)}>Edit</button></td>
                 </tr>
               ))}

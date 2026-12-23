@@ -1,7 +1,7 @@
 """Source-backed Accounting lessons. Every pass also needs saved business evidence."""
 from training.lesson_types import Lesson, Step
 
-VERSION = '2026.11.28.2'
+VERSION = '2026.12.24.1'
 ROLE_NAMES = {'cashier':'Cashier', 'front_desk':'Front Desk', 'accounting_admin':'Accounting',
               'manager':'Manager', 'auditor':'Auditor', 'owner':'Owner'}
 ROLES = tuple(ROLE_NAMES)
@@ -275,6 +275,39 @@ LESSONS = [
         'A pending payroll payment proposal does not prove that the employee received money.',
         'Check the original source, reference, date, amount, and actual account in Accounting before accepting. A BPI statement row is reconciliation evidence, not a new sale: do not enter it again in POS or import it twice in Accounting.',
         'Does a pending proposal prove that money was paid? yes or no','no','Review the proposal in the authorized Accounting workflow. Confirm an existing record before importing or accepting again; a pending proposal or an amount match alone does not establish that payment was made.',sources=('backend/app/api/integration_review.py','backend/app/services/integration_review_service.py'),read=True),
+    lesson('prepaid-reference','L','Match an already-paid owner delivery',('accounting_admin','owner'),'/review-inbox',
+        'Inventory sent a fictional prepaid receipt with {amount} accepted value. The existing owner payment is {prepaid_total}; reconcile the original, not another cash expense.',
+        'A receipt proves received quantities. A reference-only review links a verified original payment without posting another transaction.',
+        'Check the exact reference, original posted outgoing payment, balanced journal, accepted value and remaining difference.',
+        'Verify and link the existing payment; keep any rejected quantity, remainder or refund for separate review.',
+        'Does this action create a second expense? yes or no','no','Link the original reference only; never enter a second payment.',
+        steps=(click('button:Review','Open the private expected-delivery review.'),click('label:I verified this is the original paid order and payment evidence.','Confirm the receipt and original proof agree.'),click('button:Link original payment','Link original payment once.','/integration-review/{review}/accept')),
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py')),
+    lesson('prepaid-unmatched','L','Keep missing original payment evidence pending',('accounting_admin','owner'),'/review-inbox',
+        'A fictional prepaid receipt has a supplier payment reference but there is no matching posted Accounting payment. Inspect its current review state.',
+        'An unmatched source reference is not a new expense or proof that money moved. Investigate the original transaction.','The receipt remains ready for investigation.',
+        'Do not invent a payment, accept a liability or duplicate an expense.','Can you link a missing original payment? yes or no','no','Keep the review pending until genuine evidence is found.',
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py'),read=True),
+    lesson('staff-reimbursement-reference','L','Match an existing staff reimbursement without paying twice',('owner',),'/review-inbox',
+        'The owner approved a fictional staff-paid purchase for follow-up. An existing business reimbursement of {amount} is posted to the named staff member.',
+        'Staff personal payment proof is not business reimbursement authorization.','Compare the staff and Accounting recipient, exact receipt, original posted payment and amount.',
+        'Only link the existing verified reimbursement. An unmatched or partial reimbursement stays pending.',
+        'Does the follow-up approval authorize another reimbursement? yes or no','no','The source approval is for review; link the existing business payment only.',
+        steps=(click('button:Review','Open the private staff-paid purchase proposal.'),click('label:I verified this is the original business reimbursement to the named staff member.','Compare the named staff and Accounting recipient.'),click('button:Link existing reimbursement','Link the existing payment only.','/integration-review/{review}/accept')),
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py')),
+    lesson('staff-payable-reference','L','Link an existing supplier payable, not a duplicate bill',('owner',),'/review-inbox',
+        'The approved follow-up says the supplier is unpaid. An existing source-linked supplier payable of {amount} is already in Accounting.',
+        'Owner follow-up is not authorization for a new payable or settlement.','Confirm named supplier, existing bill, recorded paid amount and outstanding balance.',
+        'Reference the existing payable; no second liability or cash payment.',
+        'Does linking create another payable? yes or no','no','Use existing verified payable; missing evidence remains pending.',
+        steps=(click('button:Review','Open the private unpaid supplier proposal.'),click('label:I verified this is the original supplier invoice and existing payable.','Confirm the invoice and existing source-linked bill.'),click('button:Link existing payable','Link the original bill only.','/integration-review/{review}/accept')),
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py')),
+    lesson('cashier-private-review','L','Never expose owner-only receipt or reimbursement proof',('cashier',),'/review-inbox',
+        'Open the fictional cashier inbox. One private owner expected-delivery receipt exists, but is outside the cashier review scope.',
+        'Reception and cashier must not inspect supplier cost or owner payment proof.','Only permitted review work should appear in your role.',
+        'If owner evidence is needed, ask the authorized reviewer; never use another person’s account.',
+        'May cashier inspect the owner payment evidence? yes or no','no','Keep private owner proof with authorized Accounting reviewers.',
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py'),read=True),
     lesson('read-bir','M','Read selected BIR entries and their source',READ,'/bir',
         'Review the fictional period’s selected source records and generated book entries.',
         'A book selection and generated output are not a tax filing confirmation.',

@@ -37,6 +37,8 @@ def create_training_app(root: Path, *, guard_network: bool = True):
     from training.paths import BY_PATH, default_path, public_paths
 
     store = Store(root)
+    from training.prelesson import Prelesson
+    prelesson=Prelesson(root,BY_ID,store.connect)
     app.title = "Hidden Oasis Accounting Training — isolated practice"
     cookie_name = "accounting_training_participant"
     manager_file = root / "manager-key"
@@ -101,6 +103,12 @@ def create_training_app(root: Path, *, guard_network: bool = True):
         answer: str = Field(max_length=200)
         observation: str = Field(default="", max_length=200)
 
+    class VideoCheck(BaseModel):
+        lesson_id: str
+        revision: str
+        action: str
+        answers: list[str] = Field(default_factory=list,max_length=2)
+
     class Checkpoint(BaseModel):
         step: int = Field(ge=0, le=100)
         revisit: bool = False
@@ -130,7 +138,32 @@ def create_training_app(root: Path, *, guard_network: bool = True):
     def catalogue():
         return {"version": VERSION, "roles": ROLE_NAMES, "paths":public_paths(),
             "lessons": [public_lesson(lesson,include_steps=False) for lesson in LESSONS], "capstones": CAPSTONES,
-            "environment": "isolated-training", "modules": MODULES}
+            "environment": "isolated-training", "modules": MODULES,"videos":prelesson.videos()}
+
+    def assigned_video(request,lesson_id):
+        learner=identity(request)
+        lesson=BY_ID.get(lesson_id)
+        if not lesson or learner["role"] not in lesson.roles or lesson_id not in BY_PATH[learner["path_id"]].lessons:
+            raise HTTPException(403,"This lesson is outside your assignment.")
+        return learner
+
+    @router.get("/video")
+    def video(request: Request, lesson_id: str, rev: str):
+        assigned_video(request,lesson_id)
+        return prelesson.video(lesson_id,rev)
+
+    @router.get("/prelesson")
+    def get_prelesson(request: Request, lesson_id: str, rev: str):
+        learner=assigned_video(request,lesson_id)
+        return prelesson.state(learner["id"],learner["role"],lesson_id,rev)
+
+    @router.post("/prelesson")
+    def check_prelesson(payload: VideoCheck, request: Request):
+        learner=assigned_video(request,payload.lesson_id)
+        args=(learner["id"],learner["role"],payload.lesson_id,payload.revision)
+        if payload.action=="acknowledge":return prelesson.acknowledge(*args)
+        if payload.action=="check":return prelesson.check(*args,payload.answers)
+        raise HTTPException(422,"Choose acknowledge or check.")
 
     @router.post("/enrol")
     def enrol(payload: Enrolment, request: Request, response: Response):
@@ -190,6 +223,7 @@ def create_training_app(root: Path, *, guard_network: bool = True):
         lesson = BY_ID.get(payload.lesson_id)
         if not lesson or learner["role"] not in lesson.roles or lesson.id not in BY_PATH[learner["path_id"]].lessons:
             raise HTTPException(403, "This lesson is outside your selected training responsibilities.")
+        prelesson.require(learner["id"],learner["role"],lesson.id)
         if payload.mode not in {"guided", "assisted", "independent"}:
             raise HTTPException(422, "Choose guided, assisted or independent practice.")
         previous = {row["mode"] for row in store.history(learner["id"]) if row["lesson_id"] == lesson.id and row["role"] == learner["role"] and row["status"] == "passed" and row["curriculum_version"] == VERSION}
