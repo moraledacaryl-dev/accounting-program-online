@@ -13,7 +13,7 @@ from datetime import datetime
 import hashlib
 from sqlalchemy import text
 
-from app.models.entities import FinancialAccount, IntegrationReviewItem, MoneyTransaction, JournalEntry
+from app.models.entities import FinancialAccount, IntegrationReviewItem, MoneyTransaction, JournalEntry, Payable
 from app.services.journal_integrity_service import validate_journal
 
 PREFIX = 'procurement.expected_delivery.'
@@ -21,7 +21,9 @@ PREPAID_RECEIVED = PREFIX + 'prepaid_received'
 COD_RECEIVED = PREFIX + 'cod_received'
 COD_PAYMENT = PREFIX + 'cod_payment_reported'
 STAFF_PURCHASE = 'procurement.staff_purchase.owner_reviewed'
-PRIVATE_TYPES = {'expected_delivery_receipt', 'expected_delivery_cod_payment','staff_supply_purchase'}
+STAFF_STOCK = 'procurement.staff_purchase.stock_received'
+DELIVERY_DISCREPANCY = PREFIX + 'discrepancy_reviewed'
+PRIVATE_TYPES = {'expected_delivery_receipt', 'expected_delivery_cod_payment','staff_supply_purchase','staff_purchase_stock_posting','expected_delivery_discrepancy_review'}
 EVENTS = {PREPAID_RECEIVED, COD_RECEIVED, COD_PAYMENT}
 
 
@@ -38,11 +40,11 @@ def event_type(envelope):
 
 def is_delivery_payload(payload):
     return (str(payload.source_entity_type) in PRIVATE_TYPES or
-            event_type(payload.payload).startswith(PREFIX) or event_type(payload.payload)==STAFF_PURCHASE)
+            event_type(payload.payload).startswith(PREFIX) or event_type(payload.payload) in {STAFF_PURCHASE,STAFF_STOCK})
 
 
 def is_delivery_row(row):
-    return row.source_entity_type in PRIVATE_TYPES or event_type(loads(row.payload_json)).startswith(PREFIX) or event_type(loads(row.payload_json))==STAFF_PURCHASE
+    return row.source_entity_type in PRIVATE_TYPES or event_type(loads(row.payload_json)).startswith(PREFIX) or event_type(loads(row.payload_json)) in {STAFF_PURCHASE,STAFF_STOCK}
 
 
 def _uuid(value, label):
@@ -142,12 +144,156 @@ def staff_purchase_duplicate(db,payload):
     return None
 
 
+
+def _supplemental_reference(payload,event):
+    data=payload.payload.get('data')
+    typ='staff_purchase_stock_posting' if event==STAFF_STOCK else 'expected_delivery_discrepancy_review'
+    key_field='staff_purchase_stock_posting_id' if event==STAFF_STOCK else 'review_id'
+    if payload.source_app.strip().lower()!='inventory' or payload.source_entity_type!=typ or not isinstance(data,dict):
+        raise ValueError('Supplemental stock/discrepancy evidence must arrive from Inventory.')
+    identity=_uuid(data.get(key_field),key_field)
+    if identity!=payload.source_entity_id or payload.source_revision!=1:
+        raise ValueError('Supplemental reference identity does not match source record.')
+    if payload.financial_effect!='reference_only' or payload.amount!=0 or payload.proposed_account_id or payload.proposed_journal:
+        raise ValueError('Supplemental references create no financial posting.')
+    if payload.currency.upper()!='PHP' or data.get('currency')!='PHP':
+        raise ValueError('Supplemental reference currency must be PHP.')
+    links={'target_type':typ,'target_id':identity}
+    if event==STAFF_STOCK:
+        purchase_id=int(data.get('operations_purchase_id') or 0)
+        if purchase_id<=0 or type(data.get('source_paid')) is not bool or data.get('original_owner_review_event_id')!=f'staff-supply-purchase:{purchase_id}:owner-approved':
+            raise ValueError('Staff stock receipt requires the exact original owner-reviewed purchase.')
+        _uuid(data.get('stock_document_id'),'Stock document')
+        source_amount=_money(data.get('source_amount'),'Original purchase amount')
+        if source_amount<=0: raise ValueError('Original purchase amount required.')
+        lines=data.get('lines')
+        if not isinstance(lines,list) or not lines: raise ValueError('Stock receipt lines required.')
+        total=Decimal(0)
+        for line in lines:
+            _text(line.get('item_id'),'Item ID')
+            total+=_decimal(line.get('accepted_quantity'),'Accepted quantity')*_decimal(line.get('unit_cost'),'Unit cost')
+            _decimal(line.get('rejected_quantity'),'Rejected quantity')
+        total=total.quantize(Decimal('0.01'),rounding=ROUND_HALF_UP)
+        if total>source_amount:raise ValueError('Staff stock receipt exceeds owner-reviewed purchase amount.')
+        links.update(operations_purchase_id=purchase_id,original_owner_review_event_id=data['original_owner_review_event_id'],
+                     source_paid=data['source_paid'],source_amount=str(source_amount),stock_document_id=data['stock_document_id'],accepted_value=str(total))
+    else:
+        receipt_id=_uuid(data.get('original_receipt_id'),'Original receipt')
+        delivery_id=_uuid(data.get('delivery_id'),'Delivery')
+        _uuid(data.get('original_receipt_line_id'),'Original receipt line')
+        action=data.get('action')
+        if action not in {'replacement_requested','refund_requested','refund_reported','correct_accepted_down','correct_accepted_up'}:
+            raise ValueError('Unsupported discrepancy action.')
+        if _decimal(data.get('quantity'),'Discrepancy quantity')<=0:
+            raise ValueError('Discrepancy quantity must be positive.')
+        _text(data.get('evidence'),'Discrepancy evidence')
+        if data.get('payment_mode') not in {'prepaid','cod'}:
+            raise ValueError('Original payment mode required.')
+        links.update(original_receipt_id=receipt_id,delivery_id=delivery_id,action=action,
+                     payment_mode=data.get('payment_mode'),original_payment_reference=data.get('original_payment_reference'),
+                     stock_document_id=data.get('stock_document_id'))
+        if action.startswith('correct_accepted_'):
+            _uuid(data.get('stock_document_id'),'Stock correction')
+        elif data.get('stock_document_id'):
+            raise ValueError('Remedy/refund request is not a stock correction.')
+        if action=='refund_reported':
+            refund=_money(data.get('refund_amount'),'Reported actual refund')
+            ref=_text(data.get('refund_reference'),'Reported actual refund reference')
+            if refund<=0 or len(ref)>255:raise ValueError('Positive, exact actual refund required.')
+            links.update(refund_amount=str(refund),refund_reference=ref)
+        elif data.get('refund_amount') is not None or data.get('refund_reference') is not None:
+            # Requested refunds may carry a proposed amount, but never an actual payment reference.
+            if action!='refund_requested' or data.get('refund_reference') is not None:
+                raise ValueError('Actual refund reference is allowed only after a refund is reported.')
+            links['requested_refund_amount']=str(_money(data.get('refund_amount'),'Requested refund amount'))
+    return payload.model_copy(update={'proposed_links':links,'idempotency_key':f'inventory:{typ}:{identity}',
+                                      'proposed_account_id':None,'proposed_journal':None,'amount':0,'financial_effect':'reference_only'})
+
+
+def _used_reference(db,row,field,identifier):
+    candidates=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.status=='accepted',
+        IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES),IntegrationReviewItem.id!=row.id).all()
+    return any((loads(item.validation_json).get('delivery_reconciliation') or {}).get(field)==identifier for item in candidates)
+
+
+def _staff_preview(db,row,links,data,lock):
+    paid=links.get('payment_mode')=='staff_paid'
+    amount=_money(links['reported_amount'])
+    purchase_id=int(links['purchase_id'])
+    base={'status':'pending_reimbursement_review' if paid else 'pending_supplier_invoice_review',
+          'message':('Staff reports already paid. Search existing Accounting reimbursement, not the personal supplier payment. Separate owner authorization is required before any new reimbursement.' if paid else
+                     'Supplier reportedly unpaid. Search existing payable; verify invoice, receipt and outstanding balance before any separate payment approval.'),
+          'can_link':False,'reported_amount':str(amount),'receipt_reference':links.get('receipt_reference'),
+          'workbench':'cash_ledger' if paid else 'supplier_payables',
+          'source_reference':f'staff_supply_purchase:{purchase_id}'}
+    if paid:
+        query=db.query(MoneyTransaction).filter(MoneyTransaction.linked_record_type=='staff_supply_purchase',MoneyTransaction.linked_record_id==purchase_id)
+        rows=(query.with_for_update() if lock else query).order_by(MoneyTransaction.id).all()
+        if not rows:
+            return base if row.status!='accepted' else {**base,'status':'staff_link_exception','message':'Previously linked reimbursement is missing; investigate original record, do not pay again.'}
+        if len(rows)!=1:
+            return {**base,'status':'staff_payment_discrepancy','message':'Multiple source-linked transactions: inspect partial, duplicate or reversal records before any further payment.',
+                    'candidate_transaction_ids':[tx.id for tx in rows]}
+        tx=rows[0]; ref=str(tx.reference_no or '').strip()
+        account=db.get(FinancialAccount,tx.financial_account_id)
+        journal=db.get(JournalEntry,tx.journal_entry_id) if tx.journal_entry_id else None
+        beneficiary=str(data.get('submitted_by_name') or '').strip().casefold()
+        taxonomy=' '.join(str(x or '') for x in (tx.category,tx.subcategory,tx.level3_item)).casefold()
+        value=_money(tx.amount)
+        proof={**base,'original_transaction_id':tx.id,'original_amount':str(value),'original_payment_date':tx.transaction_date,
+               'payment_reference':ref,'recorded_beneficiary':tx.counterparty_name,'remaining_to_review':str(amount-value)}
+        if (tx.direction!='out' or tx.status!='posted' or tx.is_reversed or tx.reversed_from_id or not ref
+            or ref.casefold()==str(links.get('payment_reference') or '').strip().casefold()
+            or str(tx.counterparty_name or '').strip().casefold()!=beneficiary or 'reimburs' not in taxonomy
+            or not account or account.currency.upper()!=row.currency or not _verified_journal(db,journal)
+            or db.query(MoneyTransaction).filter(MoneyTransaction.reference_no==ref).count()!=1
+            or _used_reference(db,row,'original_transaction_id',tx.id)):
+            return {**proof,'status':'staff_payment_discrepancy','message':'Existing record is not a unique verified business reimbursement to the named staff member. Do not create another payment.'}
+        if value!=amount:
+            return {**proof,'status':'staff_payment_discrepancy','message':'Existing reimbursement amount differs from reported amount. Review partial payment, duplicate or refund before further action.'}
+        status='linked_staff_reimbursement' if row.status=='accepted' else 'matched_staff_reimbursement'
+        if row.status=='accepted' and (loads(row.validation_json).get('delivery_reconciliation') or {}).get('original_transaction_id')!=tx.id:
+            return {**proof,'status':'staff_link_exception','message':'Previously linked reimbursement identity changed; investigate.'}
+        return {**proof,'status':status,'can_link':row.status!='accepted','accepted_value':str(amount),
+                'message':'Verified existing business reimbursement found. Linking records evidence only; no new payment or expense.'}
+    query=db.query(Payable).filter(Payable.source_type=='staff_supply_purchase',Payable.source_id==purchase_id)
+    rows=(query.with_for_update() if lock else query).order_by(Payable.id).all()
+    if not rows:
+        return base if row.status!='accepted' else {**base,'status':'staff_link_exception','message':'Previously linked payable missing; investigate original invoice, do not recreate.'}
+    if len(rows)!=1:
+        return {**base,'status':'staff_payable_discrepancy','message':'Multiple source-linked payables exist; review duplicate invoices first.','candidate_payable_ids':[p.id for p in rows]}
+    bill=rows[0]
+    gross=_money(bill.gross_amount);paid_amount=_money(bill.amount_paid);balance=_money(bill.balance_due)
+    proof={**base,'original_payable_id':bill.id,'original_amount':str(gross),'existing_amount_paid':str(paid_amount),
+           'existing_balance_due':str(balance),'existing_payable_status':bill.status}
+    existing_cash=db.query(MoneyTransaction).filter(MoneyTransaction.payable_id==bill.id,MoneyTransaction.direction=='out',
+                    MoneyTransaction.status=='posted',MoneyTransaction.is_reversed.is_(False),MoneyTransaction.reversed_from_id.is_(None)).all()
+    verified_paid=Decimal(0)
+    for tx in existing_cash:
+        journal=db.get(JournalEntry,tx.journal_entry_id) if tx.journal_entry_id else None
+        account=db.get(FinancialAccount,tx.financial_account_id)
+        if account and account.currency.upper()==row.currency and _verified_journal(db,journal):
+            verified_paid+=_money(tx.amount)
+    if (bill.payable_type!='supplier_bill' or bill.status not in {'open','partial','settled'} or not bill.posted_at
+        or str(bill.supplier_name or '').strip().casefold()!=str(links.get('supplier_name') or '').strip().casefold()
+        or gross!=amount or gross!=paid_amount+balance or paid_amount!=verified_paid
+        or _used_reference(db,row,'original_payable_id',bill.id)):
+        return {**proof,'status':'staff_payable_discrepancy','message':'Existing payable supplier, invoice value, payment proof or balance differs. Resolve without creating another payable.'}
+    status='linked_staff_supplier_payable' if row.status=='accepted' else 'matched_staff_supplier_payable'
+    if row.status=='accepted' and (loads(row.validation_json).get('delivery_reconciliation') or {}).get('original_payable_id')!=bill.id:
+        return {**proof,'status':'staff_link_exception','message':'Previously linked payable identity changed; investigate.'}
+    return {**proof,'status':status,'can_link':row.status!='accepted','accepted_value':str(amount),
+            'message':'Verified existing supplier payable found. Linking references the current liability only, creates no new payable or settlement.'}
+
+
 def normalize_delivery(payload):
     if not is_delivery_payload(payload):
         return payload
     event=event_type(payload.payload)
     if event==STAFF_PURCHASE:
         return _staff_purchase(payload)
+    if event in {STAFF_STOCK,DELIVERY_DISCREPANCY}:
+        return _supplemental_reference(payload,event)
     data=payload.payload.get('data')
     if payload.source_app.strip().lower()!='inventory' or event not in EVENTS or not isinstance(data,dict):
         raise ValueError('Expected-delivery event must be an authenticated Inventory receipt or COD payment report.')
@@ -242,12 +388,45 @@ def preview_delivery(db,row,*,lock=False):
     links=loads(row.proposed_links_json)
     event=event_type(loads(row.payload_json))
     if event==STAFF_PURCHASE:
-        paid=links.get('payment_mode')=='staff_paid'
-        return {'status':'pending_reimbursement_review' if paid else 'pending_supplier_invoice_review',
-                'message':('Staff reports already paid. Verify receipt and actual personal payment; reimbursement requires separate owner approval and one Accounting settlement.' if paid else
-                           'Supplier is reportedly unpaid. Verify supplier invoice, receipt and outstanding balance before any separately approved payable.'),
-                'can_link':False,'reported_amount':links.get('reported_amount'),
-                'receipt_reference':links.get('receipt_reference')}
+        return _staff_preview(db,row,links,data,lock)
+    if event==STAFF_STOCK:
+        parent=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.source_app=='operations',
+             IntegrationReviewItem.source_event_id==links.get('original_owner_review_event_id')).first()
+        parent_links=loads(parent.proposed_links_json) if parent else {}
+        consistent=parent and parent_links.get('payment_mode')==('staff_paid' if links['source_paid'] else 'supplier_unpaid') and _money(parent_links.get('reported_amount'))==_money(links['source_amount'])
+        return {'status':'linked_staff_stock_reference' if consistent else 'staff_stock_source_exception',
+                'message':'Stock received against the original staff purchase; no financial posting. Review the original staff purchase proposal for reimbursement or payable.' if consistent else 'Original approved staff purchase not found or differs; investigate source before financial review.',
+                'can_link':False,'accepted_value':links.get('accepted_value'),'linked_review_id':parent.id if parent else None,
+                'stock_document_id':links.get('stock_document_id')}
+    if event==DELIVERY_DISCREPANCY:
+        parent=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.source_app=='inventory',IntegrationReviewItem.source_entity_type=='expected_delivery_receipt',
+                 IntegrationReviewItem.source_entity_id==links['original_receipt_id']).first()
+        original=loads(parent.proposed_links_json) if parent else {}
+        consistent=(parent and original.get('delivery_id')==links.get('delivery_id') and original.get('payment_mode')==links.get('payment_mode')
+                    and (links.get('payment_mode')!='prepaid' or original.get('payment_reference')==links.get('original_payment_reference')))
+        result={'status':'pending_actual_refund_review' if consistent and links.get('action')=='refund_reported' else 'pending_delivery_discrepancy_review' if consistent else 'delivery_discrepancy_source_exception',
+                'message':'Discrepancy or refund evidence is linked to the original receipt. Verify actual supplier remedy/refund separately in Accounting; no duplicate expense or cash receipt.' if consistent else 'Original receipt is missing or mismatched; investigate the source.',
+                'can_link':False,'linked_review_id':parent.id if parent else None,'refund_amount':links.get('refund_amount'),
+                'refund_reference':links.get('refund_reference'),'stock_document_id':links.get('stock_document_id')}
+        if consistent and links.get('action')=='refund_reported':
+            ref=links['refund_reference']
+            result['workbench']='cash_ledger'
+            others=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.source_entity_type=='expected_delivery_discrepancy_review',IntegrationReviewItem.id!=row.id).all()
+            if any(str(loads(other.proposed_links_json).get('refund_reference') or '').strip().casefold()==ref.strip().casefold() for other in others):
+                return {**result,'status':'duplicate_refund_reference','message':'Another discrepancy review claims the same refund reference. Investigate duplicate, not another cash receipt.'}
+            matches=db.query(MoneyTransaction).filter(MoneyTransaction.reference_no==ref).all()
+            if len(matches)==1:
+                tx=matches[0]
+                account=db.get(FinancialAccount,tx.financial_account_id)
+                journal=db.get(JournalEntry,tx.journal_entry_id) if tx.journal_entry_id else None
+                if (tx.direction=='in' and tx.status=='posted' and not tx.is_reversed and not tx.reversed_from_id
+                    and account and account.currency.upper()==row.currency and _verified_journal(db,journal)
+                    and _money(tx.amount)==_money(links['refund_amount'])):
+                    return {**result,'status':'existing_refund_record_review','existing_refund_transaction_id':tx.id,
+                            'message':'An exact existing posted incoming refund record was found. Review its relationship to the original supplier payment separately; do not record another refund.'}
+            if matches:
+                return {**result,'status':'refund_record_discrepancy','message':'Refund reference is ambiguous or its existing accounting record differs. Review Cash Ledger, not a new receipt.'}
+        return result
     if event==COD_RECEIVED:
         reports=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.source_app=='inventory',
                     IntegrationReviewItem.source_entity_type=='expected_delivery_cod_payment',IntegrationReviewItem.status=='accepted').all()

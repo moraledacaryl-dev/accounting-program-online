@@ -35,6 +35,7 @@ class IntegrationReviewCreate(BaseModel):
 
 class IntegrationReviewDecision(BaseModel):
     original_payment_id: int | None = Field(default=None, gt=0)
+    original_payable_id: int | None = Field(default=None, gt=0)
     account_id: int | None = None
     actual_amount_paid: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     transaction_date: str | None = None

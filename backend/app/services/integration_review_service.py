@@ -648,9 +648,14 @@ def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, 
         result = preview_delivery(db,row,lock=True)
         if not result.get('can_link'):
             raise ValueError(result['message'])
-        if decision.original_payment_id != result['original_transaction_id']:
+        if result.get('original_payable_id') is not None:
+            if decision.original_payable_id != result['original_payable_id'] or decision.original_payment_id is not None:
+                raise ValueError('Confirm the exact existing source-linked supplier payable shown in the review.')
+        elif decision.original_payment_id != result.get('original_transaction_id') or decision.original_payable_id is not None:
             raise ValueError('Confirm the exact original Accounting payment shown in the review.')
-        status={'matched_cod_payment':'linked_cod_payment','matched_cod_receipt':'linked_cod_receipt'}.get(result.get('status'),'linked_original_payment')
+        status={'matched_cod_payment':'linked_cod_payment','matched_cod_receipt':'linked_cod_receipt',
+                'matched_staff_reimbursement':'linked_staff_reimbursement',
+                'matched_staff_supplier_payable':'linked_staff_supplier_payable'}.get(result.get('status'),'linked_original_payment')
         result={**result,'status':status,'can_link':False,'review_note':decision.notes}
         validation=_loads(row.validation_json)
         row.validation_json=json.dumps({**validation,'result':'reference_linked','delivery_reconciliation':result})
@@ -660,15 +665,16 @@ def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, 
         row.rejection_reason=None
         db.add(row); db.flush()
         record_audit(db,entity_type='integration_review_item',entity_id=row.id,
-                     action='original_prepaid_payment_linked',user=_actor(username),
-                     after={'original_transaction_id':result['original_transaction_id'],
+                     action='original_prepaid_payment_linked' if status=='linked_original_payment' else 'existing_accounting_reference_linked',user=_actor(username),
+                     after={'original_transaction_id':result.get('original_transaction_id'),
+                            'original_payable_id':result.get('original_payable_id'),
                             'accepted_value':result['accepted_value'],'financial_effect':'reference_only'},
                      source_app=row.source_app,correlation_id=row.correlation_id)
         db.commit(); db.refresh(row)
         return _serialize(row,db)
 
-    if decision.original_payment_id is not None:
-        raise ValueError('Original payment references are supported only for expected deliveries.')
+    if decision.original_payment_id is not None or decision.original_payable_id is not None:
+        raise ValueError('Existing accounting references are supported only for designated private review events.')
 
     # Reviewers may replace an outdated source-proposed cash account.
     # Validate the actual reviewer selection before any financial posting.

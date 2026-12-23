@@ -5,6 +5,7 @@ import Drawer from '../../components/ui/Drawer';
 import {
   acceptIntegrationReviewItem,
   fetchIntegrationReviewPage,
+  fetchIntegrationReviewItem,
   fetchIntegrationReviewSummary,
   rejectIntegrationReviewItem,
   retryIntegrationReviewItem,
@@ -122,7 +123,7 @@ export default function ReviewInboxPage() {
   const selectedAccountValid = eligibleAccounts.some((account) => Number(account.id) === Number(selected?.proposed_account_id));
   const deliveryReview = selected?.delivery_reconciliation;
   const staffPurchase = selected?.source_entity_type === 'staff_supply_purchase';
-  const ownerCodReview = selected?.proposed_links?.payment_mode !== 'cod' || ['owner','admin'].includes(user?.role);
+  const ownerCodReview = !(selected?.proposed_links?.payment_mode === 'cod' || staffPurchase) || ['owner','admin'].includes(user?.role);
   const canAccept = selected?.status === 'ready_for_review' && !busy
     && (deliveryReview ? ownerCodReview && !!deliveryReview.can_link && selected.confirm_original_payment === true
       : Boolean(selected.transaction_date)
@@ -130,6 +131,7 @@ export default function ReviewInboxPage() {
 
   async function accept(item) {
     const cashEffect = ['cash_in', 'cash_out', 'settlement'].includes(item.financial_effect);
+    if (item.delivery_reconciliation && !item.confirm_original_payment) return;
     if (!item.delivery_reconciliation && (!item.transaction_date || (cashEffect && (
       !accounts.some((account) => Number(account.id) === Number(item.proposed_account_id)
         && eligibleMonetaryAccount(account, item.currency))
@@ -141,7 +143,8 @@ export default function ReviewInboxPage() {
     setBusy(true);
     try {
       await acceptIntegrationReviewItem(item.id, {
-        original_payment_id: item.delivery_reconciliation && item.confirm_original_payment ? item.delivery_reconciliation.original_transaction_id : null,
+        original_payable_id: item.delivery_reconciliation && item.confirm_original_payment ? item.delivery_reconciliation.original_payable_id || null : null,
+        original_payment_id: item.delivery_reconciliation && item.confirm_original_payment ? item.delivery_reconciliation.original_transaction_id || null : null,
         account_id: item.proposed_account_id || null,
         actual_amount_paid: item.actual_amount_paid === '' || item.actual_amount_paid == null ? null : Number(item.actual_amount_paid),
         transaction_date: item.transaction_date,
@@ -324,7 +327,7 @@ export default function ReviewInboxPage() {
           <div className="row wrap">
             {selected.status === 'ready_for_review' && can('review_inbox.act') ? (
               <>
-                <button type="button" disabled={!canAccept} onClick={() => accept(selected)}>{busy ? 'Processing…' : deliveryReview ? 'Link original payment' : 'Accept into accounting'}</button>
+                <button type="button" disabled={!canAccept} onClick={() => accept(selected)}>{busy ? 'Processing…' : deliveryReview ? staffPurchase ? (selected.proposed_links?.payment_mode==='staff_paid' ? 'Link existing reimbursement' : 'Link existing payable') : 'Link original payment' : 'Accept into accounting'}</button>
                 {!deliveryReview && <button type="button" className="danger" disabled={busy || !selected.review_rejection_reason?.trim()} onClick={() => reject(selected)}>Reject</button>}
               </>
             ) : null}
@@ -361,17 +364,33 @@ export default function ReviewInboxPage() {
               {deliveryReview.original_transaction_id && <div className="stack">
                 <p>Accounting payment #{deliveryReview.original_transaction_id} · {deliveryReview.original_payment_date || 'Date unavailable'}</p>
                 <p>Original paid: {formatMoney({amount:deliveryReview.original_amount,currency:selected.currency})}</p>
-                <p>Remaining to reconcile: {formatMoney({amount:deliveryReview.unallocated_after_receipt,currency:selected.currency})}</p>
+                <p>Remaining to reconcile: {formatMoney({amount:staffPurchase ? deliveryReview.remaining_to_review : deliveryReview.unallocated_after_receipt,currency:selected.currency})}</p>
               </div>}
+              {deliveryReview.original_payable_id && <div className="stack">
+                <p>Existing supplier payable #{deliveryReview.original_payable_id} · {deliveryReview.existing_payable_status}</p>
+                <p>Invoice value: {formatMoney({amount:deliveryReview.original_amount,currency:selected.currency})}</p>
+                <p>Recorded paid: {formatMoney({amount:deliveryReview.existing_amount_paid,currency:selected.currency})}</p>
+                <p>Outstanding: {formatMoney({amount:deliveryReview.existing_balance_due,currency:selected.currency})}</p>
+              </div>}
+              {staffPurchase && <div className="stack">
+                <p className="small muted">Find existing source-linked record: {deliveryReview.source_reference}</p>
+                <a className="secondary" href={deliveryReview.workbench==='cash_ledger'?'/cashflow?tab=ledger':'/cashflow/payables'} target="_blank" rel="noopener noreferrer">{deliveryReview.workbench==='cash_ledger'?'Review existing payments in Cash Ledger ↗':'Review existing supplier bills in Payables ↗'}</a>
+                <p className="small muted">Opening the workbench does not authorize or prefill a new payment. Return and refresh after the original record is independently verified.</p>
+              </div>}
+              {deliveryReview.linked_review_id && <button type="button" className="secondary" onClick={async()=>{try{setSelected(await fetchIntegrationReviewItem(deliveryReview.linked_review_id));}catch(err){setError(err.message||'Original source review not available.');}}}>Open original source review #{deliveryReview.linked_review_id}</button>}
+              {deliveryReview.refund_reference && <p>Reported actual refund reference: {deliveryReview.refund_reference} · {formatMoney({amount:deliveryReview.refund_amount,currency:selected.currency})} (review only)</p>}
+              {deliveryReview.existing_refund_transaction_id && <p>Existing Accounting refund #{deliveryReview.existing_refund_transaction_id} (review only)</p>}
+              {!staffPurchase && deliveryReview.workbench==='cash_ledger' && <a className="secondary" href="/cashflow?tab=ledger" target="_blank" rel="noopener noreferrer">Review existing refund in Cash Ledger ↗</a>}
+              {deliveryReview.stock_document_id && <p className="small muted">Linked Inventory stock document: {deliveryReview.stock_document_id}</p>}
               {deliveryReview.refund_review_required && <p className="small">Partial or rejected receipt: verify remaining deliveries or a separate refund. Nothing is refunded or expensed automatically.</p>}
               {selected.proposed_links?.cod_amount_due != null && <p>COD due (review only): {formatMoney({amount:selected.proposed_links.cod_amount_due,currency:selected.currency})}</p>}
               {selected.proposed_links?.actual_amount != null && <p>Reported COD payment: {formatMoney({amount:selected.proposed_links.actual_amount,currency:selected.currency})}</p>}
-              {!ownerCodReview && <p className="small">Owner authorization is required for COD payment reconciliation.</p>}
+              {!ownerCodReview && <p className="small">Owner authorization is required for COD or staff-purchase reconciliation.</p>}
               {ownerCodReview && deliveryReview.can_link && can('review_inbox.act') && <label style={{display:'flex',flexDirection:'row',alignItems:'center',justifyContent:'flex-start',gap:12,padding:'12px 0',textAlign:'left'}}>
                 <input type="checkbox" style={{width:22,height:22,flex:'0 0 22px'}} checked={!!selected.confirm_original_payment} onChange={event => setSelected({...selected,confirm_original_payment:event.target.checked})}/>
-                <span>I verified this is the original paid order and payment evidence.</span>
+                <span>{staffPurchase ? selected.proposed_links?.payment_mode==='staff_paid' ? 'I verified this is the original business reimbursement to the named staff member.' : 'I verified this is the original supplier invoice and existing payable.' : 'I verified this is the original paid order and payment evidence.'}</span>
               </label>}
-              {!deliveryReview.can_link && selected.status==='ready_for_review' && <p className="small">{staffPurchase ? 'Keep this proposal pending until the separate authorized Accounting workflow is available.' : 'Keep this item pending while investigating. Refresh inbox after the original payment is correctly recorded.'}</p>}
+              {!deliveryReview.can_link && selected.status==='ready_for_review' && <p className="small">{staffPurchase ? 'Keep this proposal pending until an independently verified existing record is available, and do not create another payment or payable from this review.' : 'Keep this item pending while investigating. Refresh inbox after the original payment is correctly recorded.'}</p>}
               {can('review_inbox.act') && <label>Review note<input value={selected.review_notes || ''} onChange={e=>setSelected({...selected,review_notes:e.target.value})}/></label>}
             </section> : null}
             {!deliveryReview && (can('review_inbox.act') ? <div className="review-routing-card">

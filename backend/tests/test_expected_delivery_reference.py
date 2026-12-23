@@ -285,3 +285,141 @@ def test_exact_staff_producer_envelopes_are_pending_not_posted(db,monkeypatch):
     assert counts(db)==before
     actor.role='cashier';actor.permissions={'review_inbox.view','review_inbox.act'}
     assert client.get('/review/page').json()['total']==0
+
+
+def test_staff_existing_reimbursement_is_referenced_not_repaid(db,monkeypatch):
+    tx=original(db,ref='ACTUAL-REIMBURSEMENT',amount=125)
+    tx.linked_record_type='staff_supply_purchase'; tx.linked_record_id=1
+    tx.counterparty_name='Synthetic staff'; tx.category='Staff reimbursement';db.commit()
+    before=counts(db)
+    item=intake(db,staff_purchase())
+    assert item['delivery_reconciliation']['status']=='matched_staff_reimbursement'
+    actor=SimpleNamespace(role='accounting_admin',username='synthetic-reviewer',permissions={'review_inbox.view','review_inbox.act','integrations.manage'})
+    app=FastAPI();app.include_router(integration_review.router,prefix='/review')
+    app.dependency_overrides[get_db]=lambda:db
+    app.dependency_overrides[deps.get_current_user]=lambda:actor
+    monkeypatch.setattr(deps,'get_user_permission_keys',lambda _db,user:actor.permissions)
+    client=TestClient(app)
+    endpoint=f"/review/{item['id']}/accept"
+    assert client.post(endpoint,json={'original_payment_id':tx.id}).status_code==403
+    actor.role='owner'
+    assert client.post(endpoint,json={'original_payment_id':tx.id+1}).status_code==400
+    result=client.post(endpoint,json={'original_payment_id':tx.id})
+    assert result.status_code==200,result.text
+    assert result.json()['delivery_reconciliation']['status']=='linked_staff_reimbursement'
+    assert result.json()['accepted_transaction_id'] is None and counts(db)==before
+    tx.is_reversed=True;db.commit()
+    assert preview_delivery(db,db.get(IntegrationReviewItem,item['id']))['status']=='staff_payment_discrepancy'
+
+
+@pytest.mark.parametrize('condition',['wrong_beneficiary','personal_payment','partial','multiple','wrong_category'])
+def test_staff_payment_exceptions_never_reimburse(db,condition):
+    ref='STAFF-PAYMENT-A' if condition=='personal_payment' else 'ACTUAL-REIMBURSEMENT'
+    tx=original(db,ref=ref,amount=100 if condition=='partial' else 125)
+    tx.linked_record_type='staff_supply_purchase';tx.linked_record_id=1
+    tx.counterparty_name='Wrong person' if condition=='wrong_beneficiary' else 'Synthetic staff'
+    tx.category='Supplies' if condition=='wrong_category' else 'Staff reimbursement'
+    if condition=='multiple':
+        second=original(db,ref='SECOND-REIMBURSEMENT',amount=125)
+        second.linked_record_type='staff_supply_purchase';second.linked_record_id=1
+    db.commit()
+    item=intake(db,staff_purchase())
+    assert item['delivery_reconciliation']['status']=='staff_payment_discrepancy'
+    assert item['delivery_reconciliation']['workbench']=='cash_ledger'
+    before=counts(db)
+    with pytest.raises(ValueError):
+        accept_item(db,item['id'],IntegrationReviewDecision(original_payment_id=tx.id),'owner')
+    db.rollback();assert counts(db)==before
+
+
+def test_staff_existing_supplier_payable_source_link_not_new_liability(db):
+    bill=Payable(source_type='staff_supply_purchase',source_id=2,supplier_name='Synthetic supplier',payable_type='supplier_bill',
+                 gross_amount=125,amount_paid=0,balance_due=125,status='open',posted_at='2026-12-20')
+    db.add(bill);db.commit()
+    item=intake(db,staff_purchase(2,False))
+    preview=item['delivery_reconciliation']
+    assert preview['status']=='matched_staff_supplier_payable' and preview['existing_balance_due']=='125.00'
+    before=counts(db)
+    result=accept_item(db,item['id'],IntegrationReviewDecision(original_payable_id=bill.id),'owner')
+    assert result['delivery_reconciliation']['status']=='linked_staff_supplier_payable'
+    assert result['accepted_payable_id'] is None
+    assert counts(db)==before
+    bill.status='written_off';db.commit()
+    assert preview_delivery(db,db.get(IntegrationReviewItem,item['id']))['status']=='staff_payable_discrepancy'
+
+
+def test_unverified_existing_payable_or_partial_proposal_never_posts(db):
+    bill=Payable(source_type='staff_supply_purchase',source_id=2,supplier_name='Synthetic supplier',payable_type='supplier_bill',
+                 gross_amount=125,amount_paid=25,balance_due=100,status='partial',posted_at='2026-12-20')
+    db.add(bill);db.commit()
+    item=intake(db,staff_purchase(2,False))
+    assert item['delivery_reconciliation']['status']=='staff_payable_discrepancy'
+    assert item['delivery_reconciliation']['workbench']=='supplier_payables'
+    before=counts(db)
+    with pytest.raises(ValueError):
+        accept_item(db,item['id'],IntegrationReviewDecision(original_payable_id=bill.id),'owner')
+    db.rollback(); assert counts(db)==before
+
+
+def supplemental(type,data,identity):
+    event='procurement.staff_purchase.stock_received' if type=='staff_purchase_stock_posting' else 'procurement.expected_delivery.discrepancy_reviewed'
+    return {'source_app':'inventory','source_event_id':uid(),'source_entity_type':type,'source_entity_id':identity,
+            'source_revision':1,'amount':0,'currency':'PHP','financial_effect':'reference_only',
+            'payload':{'event_type':event,'data':data},'proposed_links':{'target_type':type,'target_id':identity}}
+
+
+def test_staff_stock_and_delivery_discrepancy_reference_original_private_sources(db):
+    p=intake(db,staff_purchase())
+    posting_id=uid()
+    stock=intake(db,supplemental('staff_purchase_stock_posting',{'staff_purchase_stock_posting_id':posting_id,'operations_purchase_id':1,
+           'original_owner_review_event_id':'staff-supply-purchase:1:owner-approved','source_paid':True,'source_amount':'125',
+           'stock_document_id':uid(),'currency':'PHP','lines':[{'item_id':uid(),'accepted_quantity':'2','rejected_quantity':'0','unit_cost':'25'}]},posting_id))
+    assert stock['delivery_reconciliation']['status']=='linked_staff_stock_reference'
+    assert stock['delivery_reconciliation']['linked_review_id']==p['id']
+    base=payload(); receipt=intake(db,base);rid=uid()
+    data=base['payload']['data']
+    report=intake(db,supplemental('expected_delivery_discrepancy_review',{'delivery_id':data['delivery_id'],'original_receipt_id':data['receipt_id'],
+          'original_receipt_line_id':uid(),'review_id':rid,'action':'refund_reported','quantity':'1','stock_document_id':None,
+          'refund_amount':'100','refund_reference':'ACTUAL-REFUND-TEST','evidence':'Synthetic owner proof','payment_mode':'prepaid',
+          'original_payment_reference':data['payment_reference'],'currency':'PHP','reconciliation_status':'pending_accounting_refund_review'},rid))
+    assert report['delivery_reconciliation']['status']=='pending_actual_refund_review'
+    assert report['delivery_reconciliation']['linked_review_id']==receipt['id']
+    assert report['delivery_reconciliation']['refund_reference']=='ACTUAL-REFUND-TEST'
+    for item in (stock,report):
+        with pytest.raises(ValueError):
+            accept_item(db,item['id'],IntegrationReviewDecision(),'owner')
+        db.rollback()
+    assert counts(db)==[0,0,0,0,0]
+    assert paginated_review_items(db,include_private_deliveries=False)['total']==0
+
+
+def test_exact_followup_producer_payloads_private_nonposting(db):
+    import json
+    from pathlib import Path
+    envelopes=json.loads((Path(__file__).parent/'fixtures'/'followup_producer_envelopes.json').read_text())
+    before=counts(db)
+    for envelope in envelopes:
+        item=intake(db,envelope)
+        assert item['financial_effect']=='reference_only' and not item['delivery_reconciliation']['can_link']
+        assert item['delivery_reconciliation']['status'] in {'staff_stock_source_exception','delivery_discrepancy_source_exception'}
+        assert intake(db,envelope)['id']==item['id']
+    assert counts(db)==before
+    assert paginated_review_items(db,include_private_deliveries=False)['total']==0
+
+
+def test_refund_report_existing_record_and_duplicate_review_only(db):
+    base=payload();receipt=intake(db,base)
+    data=base['payload']['data']
+    def refund(uid_):
+        return supplemental('expected_delivery_discrepancy_review',{'delivery_id':data['delivery_id'],'original_receipt_id':data['receipt_id'],
+          'original_receipt_line_id':uid(),'review_id':uid_,'action':'refund_reported','quantity':'1','stock_document_id':None,
+          'refund_amount':'100','refund_reference':'ACTUAL-REFUND-TEST','evidence':'Synthetic refund proof','payment_mode':'prepaid',
+          'original_payment_reference':data['payment_reference'],'currency':'PHP'},uid_)
+    tx=original(db,ref='ACTUAL-REFUND-TEST',amount=100,direction='in')
+    before=counts(db)
+    report=intake(db,refund(uid()))
+    assert report['delivery_reconciliation']['status']=='existing_refund_record_review'
+    assert report['delivery_reconciliation']['existing_refund_transaction_id']==tx.id
+    duplicate=intake(db,refund(uid()))
+    assert duplicate['delivery_reconciliation']['status']=='duplicate_refund_reference'
+    assert counts(db)==before

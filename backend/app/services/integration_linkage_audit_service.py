@@ -149,7 +149,7 @@ def accepted_linkage_audit(db: Session, *, source_app: str | None = None, findin
             state, note = 'reference_only', 'No direct financial record is expected for this effect.'
             if is_delivery_row(row):
                 review=preview_delivery(db,row)
-                if review.get('status') not in {'linked_original_payment','linked_cod_payment','linked_cod_receipt'}:
+                if review.get('status') not in {'linked_original_payment','linked_cod_payment','linked_cod_receipt','linked_staff_reimbursement','linked_staff_supplier_payable'}:
                     state, note = 'unexpected_record_status', 'Expected-delivery reference needs original payment reconciliation review.'
 
         else:

@@ -19,7 +19,7 @@ from app.services.integration_review_service import (
     summary,
 )
 from app.services.inventory_integration_adapter import normalize_inventory_review_payload
-from app.services.expected_delivery_reference import is_delivery_payload, is_delivery_row, event_type, loads, COD_PAYMENT, COD_RECEIVED
+from app.services.expected_delivery_reference import is_delivery_payload, is_delivery_row, event_type, loads, COD_PAYMENT, COD_RECEIVED, STAFF_PURCHASE
 from app.api import deps
 from app.services.inventory_journal_proof import inventory_journal_proof
 from app.services.integration_linkage_audit_service import accepted_linkage_audit
@@ -174,8 +174,8 @@ def accept(
 ):
     try:
         row=_require_delivery_access(db,user,item_id)
-        if is_delivery_row(row) and event_type(loads(row.payload_json)) in {COD_PAYMENT,COD_RECEIVED} and getattr(user,'role',None) not in {'owner','admin'}:
-            raise HTTPException(403,'Owner authorization is required for COD reconciliation.')
+        if is_delivery_row(row) and event_type(loads(row.payload_json)) in {COD_PAYMENT,COD_RECEIVED,STAFF_PURCHASE} and getattr(user,'role',None) not in {'owner','admin'}:
+            raise HTTPException(403,'Owner authorization is required for COD or staff-purchase accounting reconciliation.')
         return accept_item(db, item_id, payload, getattr(user, 'username', None))
     except ValueError as exc:
         db.rollback()
