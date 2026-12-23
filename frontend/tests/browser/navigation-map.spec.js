@@ -55,12 +55,45 @@ for (const [group, routes] of Object.entries(routeGroups)) for (const route of r
 test('inventory includes every static and dynamic page source', () => {
   const root = path.resolve(__dirname, '../../app');
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
-  const reviewed = [...Object.values(routeGroups).flat(), ...standaloneTrainingRoutes.map(([route])=>route)];
+  // Authentication screens intentionally have no sidebar and are audited separately.
+  const reviewed = [...Object.values(routeGroups).flat(), ...standaloneTrainingRoutes.map(([route])=>route), '/login', '/change-password'];
   for (const route of sourceRoutes) {
-    if (['/login', '/workspace/[module]', '/records/[module]'].includes(route)) continue;
+    if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);
   }
 });
+test('temporary password screen is an authentication route, not a workspace destination', async ({ page }) => {
+  let required = true;
+  const submitted = [];
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    let body = [];
+    if (url.pathname === '/api/auth/me') body = { id: 1, username: 'synthetic-staff', role: 'staff', must_change_password: required, permissions: required ? [] : ['dashboard.view'] };
+    if (url.pathname === '/api/auth/csrf') body = { csrf_token: 'synthetic-browser-fixture' };
+    if (url.pathname === '/api/auth/change-password') {
+      submitted.push(route.request().postDataJSON());
+      required = false;
+      body = { ok: true };
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/change-password$/);
+  await expect(page.getByRole('heading', { name: 'Choose your password' })).toBeVisible();
+  await expect(page.locator('.sidebar,.section-navigation')).toHaveCount(0);
+  await page.locator('input[autocomplete="current-password"]').fill('fixture-temporary-password');
+  await page.locator('input[autocomplete="new-password"]').nth(0).fill('fixture-personal-password');
+  await page.locator('input[autocomplete="new-password"]').nth(1).fill('fixture-personal-password');
+  await page.getByRole('button', { name: 'Save password & continue' }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.locator('.app-shell .sidebar')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible();
+  expect(submitted).toEqual([{ current_password: 'fixture-temporary-password', new_password: 'fixture-personal-password' }]);
+  await page.goto('/change-password');
+  await expect(page).toHaveURL(/\/dashboard$/);
+});
+
 for (const [module, group] of [['rooms', 'sales'], ['events', 'sales'], ['restaurant', 'integrations'], ['breakfast', 'integrations'], ['cafe', 'integrations'], ['bar', 'integrations'], ['inventory', 'integrations'], ['payroll', 'integrations'], ['finance', 'money'], ['settings', 'administration']]) {
   test(`legacy workspace ${module} resolves to the correct group`, async ({ page }) => {
     await fixture(page); await page.goto(`/records/${module}`);

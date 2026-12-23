@@ -67,7 +67,7 @@ test('cash action and close redirects select their actual navigation item',async
  }
 });
 for(const [path,action,fields] of [
- ['/users','Create User',[['Username','ui-test'],['Password','only-a-browser-fixture']]],
+ ['/users','Create User',[['Username','ui-test'],['Temporary password','only-a-browser-fixture']]],
  ['/account-mapping','New Mapping',[['Module Slug','restaurant']]],
  ['/assets','Add Asset',[['Name','Review fixture asset']]],
 ]) test(`${path} preserves form input after save failure and closes after retry`,async({page})=>{
@@ -78,8 +78,8 @@ for(const [path,action,fields] of [
  });
  await page.goto(path);await page.getByRole('button',{name:action,exact:true}).click();
  const dialog=page.getByRole('dialog');
- for(const [name,value] of fields)await dialog.getByLabel(name,{exact:true}).fill(value);
+ for(const [name,value] of fields)await dialog.getByLabel(name,{exact:name !== 'Temporary password'}).fill(value);
  await dialog.locator('button[type="submit"]').click();await expect(dialog.getByRole('alert')).toHaveText('Temporary save failure');
- for(const [name,value] of fields)await expect(dialog.getByLabel(name,{exact:true})).toHaveValue(value);
+ for(const [name,value] of fields)await expect(dialog.getByLabel(name,{exact:name !== 'Temporary password'})).toHaveValue(value);
  await dialog.locator('button[type="submit"]').click();await expect(dialog).toHaveCount(0);expect(writes).toBe(2);
 });

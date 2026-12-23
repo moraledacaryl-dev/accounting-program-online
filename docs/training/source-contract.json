@@ -288,7 +288,7 @@
     "frontend/components/Sidebar.js": "cd7f285306ad1cf517a2616fab5b8f823a5b2b974fae4c7e13a7f3088a7228de",
     "frontend/components/StaffActionPanel.js": "56a02807a2655b8fd97aab272dd70d4964b287c8d31f49ee49cae38894b0b9ec",
     "frontend/components/VoidSaleModal.js": "07c3c835cde340ccf9a31b8a5947aef224428ff717e3f3e859ccef755ff48586",
-    "frontend/components/app-shell/AppFrame.js": "2682a2b602c95f2c735e666b7e2e1b45aa399fe7fdbc9ede1c688c32c69298a2",
+    "frontend/components/app-shell/AppFrame.js": "437dced17b822547f3551988ede362d8332afdd5dd95375e1937ba07b6ecb807",
     "frontend/components/app-shell/AppShellContext.js": "770c3708717675725d418d8b859feaad0de6ed0029182187cc1fce241c1e3cc7",
     "frontend/components/app-shell/NavIcon.js": "d948e43d744edb84373536c77df0d494b9c479b187e962192e14d383d3b19ddb",
     "frontend/components/app-shell/SectionNavigation.js": "9c6729219b80f3f01bf84a713636e2cad755d3d339a354e3c75f4ce5206261e8",
