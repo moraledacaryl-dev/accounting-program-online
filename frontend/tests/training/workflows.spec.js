@@ -16,6 +16,22 @@ async function start(page,lesson,mode='guided',exam_id){
  await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible({timeout:20000});
  return result;
 }
+function normalizeOutcome(pathname){return pathname.replace(/\/$/,'');}
+async function clickOutcome(page,control,step,lessonId){
+ if(!step.outcome){await control.click();return;}
+ const expected=normalizeOutcome('/api'+step.outcome).split('/');
+ const method=step.outcome_method||'POST';
+ const completed=page.waitForResponse(response=>{
+  const actual=normalizeOutcome(new URL(response.url()).pathname).split('/');
+  return response.request().method()===method&&actual.length===expected.length&&expected.every((part,i)=>part==='*'?/^\d+$/.test(actual[i]):part===actual[i]);
+ },{timeout:30000});
+ await control.click();
+ const response=await completed;
+ await response.finished();
+ const status=response.status();
+ if(step.outcome_status)expect(status,lessonId+': source refusal '+step.outcome).toBe(step.outcome_status);
+ else expect(response.ok(),lessonId+': source action '+step.outcome+' returned '+status).toBe(true);
+}
 async function exercise(page,lesson,guided=true,expectedPassed=true){
  if(!guided && lesson.steps.length)await page.getByRole('button',{name:'Hide guide',exact:true}).click();
  for(let index=0;index<lesson.steps.length;index++){
@@ -30,11 +46,16 @@ async function exercise(page,lesson,guided=true,expectedPassed=true){
    const opened=await page.evaluate(({code,target})=>{const nodes=new Function(code+';return trainingTargets(arguments[0]);')(target);const detail=nodes[0]?.closest('details:not([open])');if(detail){detail.open=true;return true;}return false;},{code:targetCode,target:step.target});
    if(!opened)throw new Error(lesson.id+' step '+index+' '+step.target+': '+error.message);
   });
-  await page.evaluate(({code,target})=>{const found=new Function(code+';return trainingTargets(arguments[0]);')(target).find(node=>node.checkVisibility({checkVisibilityCSS:true}));if(found)found.setAttribute('data-test-training-target','1');},{code:targetCode,target:step.target});
+  await page.waitForFunction(({code,target})=>{
+   const found=new Function(code+';return trainingTargets(arguments[0]);')(target).find(node=>node.checkVisibility({checkVisibilityCSS:true})&&node.getBoundingClientRect().width>0);
+   if(!found)return false;
+   document.querySelectorAll('[data-test-training-target]').forEach(node=>node.removeAttribute('data-test-training-target'));
+   found.setAttribute('data-test-training-target','1');return true;
+  },{code:targetCode,target:step.target},{timeout:10000});
   const control=page.locator('[data-test-training-target="1"]').first();
   if(step.event==='input')await control.fill(String(step.value));
   else if(step.event==='change')await control.selectOption(String(step.value));
-  else await control.click();
+  else await clickOutcome(page,control,step,lesson.id);
   if(guided && index+1<lesson.steps.length)await expect(page.locator('.accounting-training-coach-label')).toContainText(`Action ${index+2} of`,{timeout:10000});
  }
  if(!guided && lesson.steps.length)await page.getByRole('button',{name:'Show guide',exact:true}).click();
@@ -100,7 +121,7 @@ test('independent work rejects wrong names and releases hints only after recordi
  await form.getByLabel('Amount',{exact:true}).fill('480');
  await form.getByLabel('Reference No',{exact:true}).fill(lesson.variants.independent.reference);
  await form.getByLabel('Payer / Customer',{exact:true}).fill('Wrong fictional customer');
- await form.getByRole('button',{name:'Save Money In',exact:true}).click();
+ await clickOutcome(page,form.getByRole('button',{name:'Save Money In',exact:true}),{outcome:'/cashflow/transactions',outcome_method:'POST'},lesson.id);
  await page.getByRole('button',{name:'Show guide',exact:true}).click();
  const coach=page.getByRole('complementary',{name:'Your training task'});
  await coach.getByLabel(lesson.question,{exact:true}).fill(lesson.answer);
