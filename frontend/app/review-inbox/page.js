@@ -317,8 +317,8 @@ export default function ReviewInboxPage() {
       <Drawer
         open={!!selected}
         onClose={() => setSelected(null)}
-        title={selected?.source_event_id || 'Review item'}
-        description={selected ? `Review the ${selected.source_app} event before it enters accounting.` : ''}
+        title={deliveryReview ? staffPurchase ? 'Staff purchase follow-up' : 'Expected delivery reconciliation' : selected?.source_event_id || 'Review item'}
+        description={deliveryReview ? 'Review original evidence only. No new financial posting.' : selected ? `Review the ${selected.source_app} event before it enters accounting.` : ''}
         size="large"
         footer={selected ? (
           <div className="row wrap">
@@ -354,7 +354,7 @@ export default function ReviewInboxPage() {
             {deliveryReview ? <section className="review-routing-card" aria-label="Original payment reconciliation">
               <strong>{staffPurchase ? (selected.proposed_links?.payment_mode==='staff_paid' ? 'Staff paid · reimbursement review' : 'Supplier unpaid · invoice review') : ['linked_original_payment','linked_cod_payment','linked_cod_receipt'].includes(deliveryReview.status) ? 'Original payment linked' : 'Original payment review'}</strong>
               <p>{deliveryReview.message}</p>
-              <p className="small muted">No new cash transaction, payable, journal or expense will be posted.</p>
+              {staffPurchase && <p className="small muted">This proposal cannot post a payment, reimbursement, or payable.</p>}
               {selected.proposed_links?.accepted_value != null && <p>Accepted receipt value: {formatMoney({amount:selected.proposed_links.accepted_value,currency:selected.currency})}</p>}
               {staffPurchase && <div className="stack"><p>Reported amount: {formatMoney({amount:deliveryReview.reported_amount,currency:selected.currency})}</p><p>Receipt / invoice: {deliveryReview.receipt_reference}</p>{selected.proposed_links?.supplier_name && <p>Supplier: {selected.proposed_links.supplier_name}</p>}<p className="small">Owner approved this for follow-up, not for posting or reimbursement.</p></div>}
               {deliveryReview.payment_reference && <p>Original payment reference: {deliveryReview.payment_reference}</p>}
@@ -367,7 +367,10 @@ export default function ReviewInboxPage() {
               {selected.proposed_links?.cod_amount_due != null && <p>COD due (review only): {formatMoney({amount:selected.proposed_links.cod_amount_due,currency:selected.currency})}</p>}
               {selected.proposed_links?.actual_amount != null && <p>Reported COD payment: {formatMoney({amount:selected.proposed_links.actual_amount,currency:selected.currency})}</p>}
               {!ownerCodReview && <p className="small">Owner authorization is required for COD payment reconciliation.</p>}
-              {ownerCodReview && deliveryReview.can_link && can('review_inbox.act') && <label><input type="checkbox" checked={!!selected.confirm_original_payment} onChange={event => setSelected({...selected,confirm_original_payment:event.target.checked})}/> I verified this is the original paid order and payment evidence.</label>}
+              {ownerCodReview && deliveryReview.can_link && can('review_inbox.act') && <label style={{display:'flex',flexDirection:'row',alignItems:'center',justifyContent:'flex-start',gap:12,padding:'12px 0',textAlign:'left'}}>
+                <input type="checkbox" style={{width:22,height:22,flex:'0 0 22px'}} checked={!!selected.confirm_original_payment} onChange={event => setSelected({...selected,confirm_original_payment:event.target.checked})}/>
+                <span>I verified this is the original paid order and payment evidence.</span>
+              </label>}
               {!deliveryReview.can_link && selected.status==='ready_for_review' && <p className="small">{staffPurchase ? 'Keep this proposal pending until the separate authorized Accounting workflow is available.' : 'Keep this item pending while investigating. Refresh inbox after the original payment is correctly recorded.'}</p>}
               {can('review_inbox.act') && <label>Review note<input value={selected.review_notes || ''} onChange={e=>setSelected({...selected,review_notes:e.target.value})}/></label>}
             </section> : null}
@@ -496,10 +499,13 @@ export default function ReviewInboxPage() {
               </div>
             ))}
 
-            <div>
+            {deliveryReview ? <details>
+              <summary>Original source evidence (technical details)</summary>
+              <pre className="review-payload">{JSON.stringify(selected.payload || {}, null, 2)}</pre>
+            </details> : <div>
               <strong>Source payload</strong>
               <pre className="review-payload">{JSON.stringify(selected.payload || {}, null, 2)}</pre>
-            </div>
+            </div>}
           </div>
         ) : null}
       </Drawer>
