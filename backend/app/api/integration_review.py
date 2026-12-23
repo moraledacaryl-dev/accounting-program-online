@@ -32,12 +32,29 @@ def require_service_integration_key(
 ):
     """Authenticate durable producer workers without creating interactive user sessions."""
     secret = settings.integration_receive_secret
+    dedicated = (settings.accounting_staff_purchase_key or '').strip()
+    # A dedicated staff-purchase key cannot authenticate a general intake or
+    # general service-status call, even in legacy development configuration.
+    if dedicated and dedicated != secret and x_integration_api_key and compare_digest(str(x_integration_api_key).encode(), dedicated.encode()):
+        raise HTTPException(status_code=401, detail='Invalid integration API key')
     if looks_like_placeholder_secret(secret):
         if settings.is_production:
             raise HTTPException(status_code=503, detail='Integration API key is not configured')
         return True
     if not x_integration_api_key or not compare_digest(str(x_integration_api_key), secret):
         raise HTTPException(status_code=401, detail='Invalid integration API key')
+    return True
+
+
+def require_staff_purchase_integration_key(
+    x_staff_purchase_api_key: str | None = Header(default=None, alias='X-Staff-Purchase-Api-Key'),
+):
+    secret = (settings.accounting_staff_purchase_key or '').strip()
+    general = settings.integration_receive_secret
+    if len(secret) < 32 or looks_like_placeholder_secret(secret) or (general and compare_digest(secret.encode(),general.encode())):
+        raise HTTPException(status_code=503, detail='Staff-purchase intake credential not independently configured')
+    if not x_staff_purchase_api_key or not compare_digest(str(x_staff_purchase_api_key).encode(),secret.encode()):
+        raise HTTPException(status_code=401, detail='Invalid staff-purchase integration key')
     return True
 
 
@@ -79,8 +96,31 @@ def service_intake(
     db: Session = Depends(get_db),
     _service=Depends(require_service_integration_key),
 ):
-    """Canonical machine-to-machine endpoint for POS, Inventory, Staff, Beds24 and Operations."""
+    """Canonical machine-to-machine endpoint for existing shared-source contracts."""
+    if payload.source_entity_type == 'staff_supply_purchase' or event_type(payload.payload) == STAFF_PURCHASE:
+        raise HTTPException(status_code=403, detail='Staff-purchase approval requires dedicated scoped intake')
     return _create(payload, db)
+
+
+@router.post('/service-intake/staff-purchases')
+def staff_purchase_service_intake(
+    payload: IntegrationReviewCreate,
+    db: Session = Depends(get_db),
+    _service=Depends(require_staff_purchase_integration_key),
+):
+    """The dedicated Operations credential may submit only owner-approved reference evidence."""
+    if (payload.source_app != 'operations'
+        or payload.source_entity_type != 'staff_supply_purchase'
+        or event_type(payload.payload) != STAFF_PURCHASE
+        or payload.financial_effect != 'reference_only'
+        or payload.amount != 0
+        or payload.proposed_account_id is not None
+        or payload.proposed_journal is not None):
+        raise HTTPException(status_code=403, detail='Event outside authorized staff-purchase reference scope')
+    result = _create(payload, db)
+    # Transport acknowledgement only; never reveal Accounting-side reviewed
+    # payment details or other private ledger metadata to the producer worker.
+    return {key: result.get(key) for key in ('id', 'status', 'source_event_id', 'idempotency_key')}
 
 
 @router.get('/service-status')

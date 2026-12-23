@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     integration_password: str = 'pos1234'
     integration_secret: str = 'pos-integration-secret'
     integration_api_key: str = ''
+    # Dedicated server-to-server credential: staff-purchase intake only.
+    accounting_staff_purchase_key: str = ''
     cors_origins: str = 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001'
     uploads_dir: str = str(DEFAULT_UPLOADS_PATH)
     public_uploads_enabled: bool = False

@@ -272,14 +272,16 @@ def test_exact_staff_producer_envelopes_are_pending_not_posted(db,monkeypatch):
     app.dependency_overrides[get_db]=lambda:db
     app.dependency_overrides[deps.get_current_user]=lambda:actor
     monkeypatch.setattr(deps,'get_user_permission_keys',lambda _db,user:actor.permissions)
-    monkeypatch.setattr(settings,'integration_api_key','synthetic-private-integration-key-for-test')
+    monkeypatch.setattr(settings,'accounting_staff_purchase_key','synthetic-private-staff-purchase-key-for-test')
     client=TestClient(app)
     envelopes=json.loads((Path(__file__).parent/'fixtures'/'staff_purchase_producer_envelopes.json').read_text())
     before=counts(db)
     for envelope,expected in zip(envelopes,['pending_reimbursement_review','pending_supplier_invoice_review']):
-        response=client.post('/review/service-intake',json=envelope,headers={'X-Integration-Api-Key':'synthetic-private-integration-key-for-test'})
+        response=client.post('/review/service-intake/staff-purchases',json=envelope,headers={'X-Staff-Purchase-Api-Key':'synthetic-private-staff-purchase-key-for-test'})
         assert response.status_code==200,response.text
-        item=response.json()
+        ack=response.json()
+        assert set(ack)=={'id','status','source_event_id','idempotency_key'}
+        item=client.get(f"/review/{ack['id']}").json()
         assert item['delivery_reconciliation']['status']==expected and item['status']=='ready_for_review'
         assert client.post(f"/review/{item['id']}/accept",json={}).status_code==400
     assert counts(db)==before
