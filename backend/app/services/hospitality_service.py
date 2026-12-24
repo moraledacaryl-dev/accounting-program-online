@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.services.operations_room_updates import enqueue_room_update
 
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, selectinload
@@ -671,6 +672,35 @@ def list_room_breakfast_logs(db: Session, limit: int = 300):
     return [_serialize_breakfast(x) for x in rows]
 
 
+def calculate_breakfast_charge(payload, booking, price, quantity):
+    """Explicit charge types prevent interpreting breakfast counts as money."""
+    mode = getattr(payload, 'charge_mode', None)
+    supplied = payload.charged_amount
+    if supplied is not None and (not Decimal(str(supplied)).is_finite() or Decimal(str(supplied)) < 0):
+        raise ValueError('charged_amount must be finite and nonnegative.')
+    amount = Decimal(str(quantity))
+    menu_price = Decimal(str(price or 0))
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError('Breakfast quantity must be finite and greater than zero.')
+    if not menu_price.is_finite() or (mode == 'paid' and menu_price < 0):
+        raise ValueError('Invalid breakfast menu price.')
+    menu_total = (menu_price * amount).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    if mode == 'included':
+        if not booking or int(booking.breakfast_included or 0) <= 0:
+            raise ValueError('Confirm that the booking includes breakfast first.')
+        if payload.charge_to_room or (supplied is not None and Decimal(str(supplied)) != 0):
+            raise ValueError('Included breakfast has no additional meal charge.')
+        return 0.0
+    if mode == 'paid':
+        if supplied is not None and Decimal(str(supplied)) != menu_total:
+            raise ValueError('Menu price changed. Refresh and confirm the breakfast charge.')
+        return float(menu_total)
+    if mode == 'manual' and supplied is None:
+        raise ValueError('Enter the approved manual breakfast charge.')
+    # Historic callers retain prior explicit manual charge and room-charge behavior.
+    return float(supplied) if supplied is not None else (max(float(price or 0) * float(quantity), 0.0) if payload.charge_to_room else 0.0)
+
+
 def create_room_breakfast_log(db: Session, payload, username: str | None = None) -> dict:
     quantity = float(payload.quantity or 0)
     if quantity <= 0:
@@ -701,6 +731,8 @@ def create_room_breakfast_log(db: Session, payload, username: str | None = None)
     if existing:
         raise ValueError(f'Breakfast reference {breakfast_no} already exists.')
 
+    charged_amount = calculate_breakfast_charge(payload, booking, sku.price if sku else menu_item.price, quantity)
+
     requirements = expand_menu_or_sku_to_inventory_requirements(
         db,
         menu_item=menu_item,
@@ -718,13 +750,6 @@ def create_room_breakfast_log(db: Session, payload, username: str | None = None)
         notes_prefix=f'Room breakfast {breakfast_no}',
     )
 
-    if payload.charged_amount is not None and float(payload.charged_amount or 0) < 0:
-        raise ValueError('charged_amount cannot be negative.')
-
-    charged_amount = float(payload.charged_amount) if payload.charged_amount is not None else 0.0
-    if payload.charged_amount is None and payload.charge_to_room:
-        base_price = float((sku.price if sku else menu_item.price) or 0)
-        charged_amount = max(base_price * quantity, 0.0)
 
     counterparty = payload.guest_name or (booking.guest_name if booking else None)
     auto_post = bool(getattr(payload, 'auto_post_accounting', False))

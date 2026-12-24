@@ -60,7 +60,8 @@ const EMPTY_BREAKFAST_FORM = {
   menu_item_id: '',
   sku_id: '',
   quantity: '1',
-  charge_to_room: true,
+  charge_to_room: false,
+  charge_mode: '',
   charged_amount: '',
   payment_method: 'cash',
   auto_post_accounting: false,
@@ -101,7 +102,7 @@ function isBookingFormSubmittable(form) {
 }
 
 function isBreakfastFormSubmittable(form) {
-  return !!(Number(form.menu_item_id || 0) > 0 && Number(form.quantity || 0) > 0);
+  return !!(Number(form.menu_item_id || 0) > 0 && Number(form.quantity || 0) > 0 && ['included', 'paid', 'manual'].includes(form.charge_mode));
 }
 
 export default function BookingsPage() {
@@ -135,6 +136,12 @@ export default function BookingsPage() {
     return skus.filter((row) => Number(row.menu_item_id) === menuItemId);
   }, [breakfastForm.menu_item_id, skus]);
 
+  const breakfastBooking = bookingById[Number(breakfastForm.booking_id || 0)];
+  const breakfastItem = menuItems.find(row => Number(row.id) === Number(breakfastForm.menu_item_id));
+  const breakfastSku = breakfastSkus.find(row => Number(row.id) === Number(breakfastForm.sku_id));
+  const breakfastTotal = breakfastForm.charge_mode === 'included' ? 0
+    : breakfastForm.charge_mode === 'paid' ? Math.round(Number((breakfastSku || breakfastItem)?.price || 0) * Number(breakfastForm.quantity || 0) * 100) / 100
+    : null;
   const selectedGuest = useMemo(() => {
     const id = Number(form.guest_id || 0);
     if (!id) return null;
@@ -387,7 +394,8 @@ export default function BookingsPage() {
         sku_id: breakfastForm.sku_id ? Number(breakfastForm.sku_id) : null,
         quantity: asNumber(breakfastForm.quantity, 0),
         charge_to_room: !!breakfastForm.charge_to_room,
-        charged_amount: breakfastForm.charged_amount === '' ? null : asNumber(breakfastForm.charged_amount, 0),
+        charge_mode: breakfastForm.charge_mode,
+        charged_amount: breakfastForm.charge_mode === 'manual' ? (breakfastForm.charged_amount === '' ? null : asNumber(breakfastForm.charged_amount, 0)) : breakfastTotal,
         payment_method: breakfastForm.payment_method || 'cash',
         auto_post_accounting: !!breakfastForm.auto_post_accounting,
         notes: breakfastForm.notes || null,
@@ -402,6 +410,10 @@ export default function BookingsPage() {
         return;
       }
 
+      if (!isBreakfastFormSubmittable(breakfastForm) || (payload.charge_mode === 'manual' && payload.charged_amount === null)) {
+        setError('Choose included, paid, or manual charge and confirm the total.');
+        return;
+      }
       await createBreakfastLog(payload);
       setNotice(payload.auto_post_accounting
         ? 'Breakfast logged with inventory + accounting linkage.'
@@ -643,7 +655,7 @@ export default function BookingsPage() {
 
       <section className="section">
         <h2>Room Breakfast Posting</h2>
-        <p className="muted">Breakfast entries deduct recipe inventory and can optionally post to accounting or charge the guest folio.</p>
+        <p className="muted">This legacy log deducts recipe inventory and optionally records accounting entries. It does not collect payment or confirm a guest folio posting. Do not log a POS sale again here.</p>
         <form
           onSubmit={submitBreakfast}
           className="stack"
@@ -658,7 +670,9 @@ export default function BookingsPage() {
                   ...prev,
                   booking_id: bookingId,
                   guest_name: booking ? (booking.guest_full_name || booking.guest_name || '') : prev.guest_name,
-                  charged_amount: booking ? String(booking.breakfast_included || prev.charged_amount || '') : prev.charged_amount,
+                  charge_mode: booking && Number(booking.breakfast_included || 0) > 0 ? 'included' : 'paid',
+                  charged_amount: '',
+                  charge_to_room: false,
                 }));
               }}>
                 <option value="">None</option>
@@ -684,9 +698,17 @@ export default function BookingsPage() {
               <p className="muted small">This menu item has no variants; the standard recipe will be used for this breakfast log.</p>
             ) : null}
             <label>Quantity<input type="number" min="0" step="0.01" value={breakfastForm.quantity} onChange={(e) => setBreakfastForm((prev) => ({ ...prev, quantity: e.target.value }))} /></label>
-            <label>Charged Amount<input type="number" min="0" step="0.01" value={breakfastForm.charged_amount} onChange={(e) => setBreakfastForm((prev) => ({ ...prev, charged_amount: e.target.value }))} /></label>
+            <label>Breakfast Charge
+              <select value={breakfastForm.charge_mode} onChange={(e) => setBreakfastForm(prev => ({ ...prev, charge_mode: e.target.value, charged_amount: '', charge_to_room: e.target.value === 'included' ? false : prev.charge_to_room }))}>
+                <option value="">Choose charge type</option>
+                {Number(breakfastBooking?.breakfast_included || 0) > 0 && <option value="included">Included (₱0; confirm entitlement)</option>}
+                <option value="paid">Paid (menu price)</option>
+                <option value="manual">Manual approved charge</option>
+              </select>
+            </label>
+            <label>Charged Amount<input type="number" min="0" step="0.01" required={breakfastForm.charge_mode === 'manual'} readOnly={breakfastForm.charge_mode !== 'manual'} value={breakfastForm.charge_mode === 'manual' ? breakfastForm.charged_amount : breakfastTotal ?? ''} onChange={(e) => setBreakfastForm((prev) => ({ ...prev, charged_amount: e.target.value }))} /></label>
             <label>Charge to Room
-              <select value={String(breakfastForm.charge_to_room)} onChange={(e) => setBreakfastForm((prev) => ({ ...prev, charge_to_room: e.target.value === 'true' }))}>
+              <select disabled={breakfastForm.charge_mode === 'included'} value={String(breakfastForm.charge_to_room)} onChange={(e) => setBreakfastForm((prev) => ({ ...prev, charge_to_room: e.target.value === 'true' }))}>
                 <option value="true">Yes</option>
                 <option value="false">No</option>
               </select>
@@ -704,7 +726,7 @@ export default function BookingsPage() {
             </label>
           </div>
           <label>Notes<textarea value={breakfastForm.notes} onChange={(e) => setBreakfastForm((prev) => ({ ...prev, notes: e.target.value }))} /></label>
-          <button type="submit">Post Breakfast Log</button>
+          <button type="submit" disabled={!isBreakfastFormSubmittable(breakfastForm)}>Post Breakfast Log</button>
         </form>
 
         <table className="table" style={{ marginTop: 16 }}>
