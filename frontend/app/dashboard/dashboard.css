@@ -490,3 +490,18 @@
  .dashboard-page .movement-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; overflow: visible; width: 100%; }
  .dashboard-page .movement-tab { min-width: 0; padding: 8px 3px; font-size: 11px; white-space: nowrap; }
 }
+
+/* Owner-only summary: six short cards, details on tap. */
+.owner-overview { background: var(--surface); border: 1px solid var(--line); border-radius: 15px; padding: 16px; min-width: 0; }
+.owner-overview-note { color: var(--muted); margin: 2px 0 12px; font-size: 12px; }
+.owner-indicators { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px; }
+.owner-indicator { display:grid; position:relative; gap:5px; min-width:0; min-height:110px; padding:12px 26px 12px 13px; border:1px solid var(--line); border-radius:12px; background:#f7f9f7; text-decoration:none; color:inherit; overflow-wrap:anywhere; }
+.owner-indicator:hover { background:#edf4ee; border-color:#a8c2b0; }
+.owner-indicator:focus-visible { outline:2px solid #245c43; outline-offset:2px; }
+.owner-indicator > span:first-child { font-size:12px; font-weight:650; color:var(--muted); }
+.owner-indicator strong { font-size:clamp(19px,2.1vw,28px); letter-spacing:-.035em; font-variant-numeric:tabular-nums; }
+.owner-indicator small { color:var(--muted); font-size:11px; line-height:1.35; }
+.owner-indicator-arrow { position:absolute; top:10px; right:11px; color:#35664d; }
+.owner-cash-details .dashboard-metrics { margin-top:12px; }
+@media(max-width:760px) { .owner-indicators { grid-template-columns:repeat(2,minmax(0,1fr)); } .owner-indicator { min-height:100px; padding:10px 22px 10px 10px; } }
+@media(max-width:360px) { .owner-indicators { grid-template-columns:1fr; } }
