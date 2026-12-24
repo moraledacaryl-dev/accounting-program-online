@@ -29,7 +29,7 @@ def respond(db,action):
 @router.put('/allowances/{booking_id}/{service_date}')
 def confirm_allowance(booking_id:int,service_date:date,payload:ConfirmAllowance,db:Session=Depends(get_db),user=Depends(require_permissions('bookings.edit'))):
     if not configured_key():raise HTTPException(503,'Breakfast connection is not configured; no allowance changed.')
-    return respond(db,lambda:confirm(db,booking_id,service_date,payload,user.username))
+    return respond(db,lambda:{**confirm(db,booking_id,service_date,payload,user.username),'configured':True})
 
 @router.get('/allowances/{booking_id}/{service_date}')
 def get_allowance(booking_id:int,service_date:date,db:Session=Depends(get_db),user=Depends(require_permissions('bookings.view'))):
