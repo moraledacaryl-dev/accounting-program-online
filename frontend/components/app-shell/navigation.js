@@ -77,7 +77,7 @@ export const navigationGroups = [
     icon: 'link',
     items: [
       { href: '/integrations/beds24', label: 'Beds24', icon: 'link' },
-      { href: '/integrations/payroll', label: 'Payroll Receipt History', icon: 'users' },
+      { href: '/integrations/payroll', label: 'Payroll History', icon: 'users' },
       { href: '/restaurant-ops', label: 'Restaurant / POS', icon: 'app' },
       { href: '/inventory-items', label: 'Inventory', icon: 'database' },
       { href: '/inventory-reconciliation', label: 'Inventory Reconciliation', icon: 'review' },

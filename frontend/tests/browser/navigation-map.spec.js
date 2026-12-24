@@ -130,11 +130,20 @@ test('limited roles only receive accessible sidebar and child links', async ({ p
   await expect(sidebar.getByRole('link', { name: 'Users', exact: true })).toHaveAttribute('href', '/users');
   await expect(sidebar.getByRole('link', { name: 'Roles & Permissions', exact: true })).toHaveCount(0);
   await sidebar.getByRole('button', { name: 'Operations Integration', exact: true }).click();
-  await expect(sidebar.getByRole('link', { name: 'Payroll Integration', exact: true })).toHaveAttribute('href', '/payroll-periods');
-  await sidebar.getByRole('link', { name: 'Payroll Integration', exact: true }).click();
+  await expect(sidebar.getByRole('link', { name: 'Payroll History', exact: true })).toHaveAttribute('href', '/payroll-periods');
+  await expect(sidebar.locator('a[href="/integrations/payroll"]')).toHaveCount(0);
+  await sidebar.getByRole('link', { name: 'Payroll History', exact: true }).click();
   await expect(page.locator('.sidebar a[aria-current="page"]')).toHaveCount(1);
   await expect(page.locator('.section-navigation__links')).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Page location' })).toContainText('Payroll Period History');
+  const privateRequests = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/integrations/payroll/receipts')) privateRequests.push(request.url());
+  });
+  await page.goto('/integrations/payroll');
+  await expect(page).not.toHaveURL(/\/integrations\/payroll$/);
+  await expect(page.getByRole('heading', { name: 'Payroll Receipt History', exact: true })).toHaveCount(0);
+  expect(privateRequests).toEqual([]);
 });
 
 for (const width of [390, 768, 1440]) test(`navigation geometry and accessibility at ${width}`, async ({ page }) => {
