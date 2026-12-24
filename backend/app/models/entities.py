@@ -1543,3 +1543,33 @@ class IntegrationReviewItem(Base, TimestampMixin):
         UniqueConstraint('source_app', 'source_event_id', 'source_revision', name='uq_integration_review_source_revision'),
         UniqueConstraint('idempotency_key', name='uq_integration_review_idempotency'),
     )
+
+class BreakfastAllowance(Base, TimestampMixin):
+    __tablename__ = 'breakfast_allowances'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey('bookings.id'), nullable=False, index=True)
+    service_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    included_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    confirmed_by: Mapped[str] = mapped_column(String(100), nullable=False)
+    __table_args__ = (UniqueConstraint('booking_id', 'service_date', name='uq_breakfast_allowance_booking_date'),)
+
+
+class BreakfastReservation(Base, TimestampMixin):
+    __tablename__ = 'breakfast_reservations'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    allowance_id: Mapped[int] = mapped_column(ForeignKey('breakfast_allowances.id'), nullable=False, index=True)
+    request_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    pos_order_uuid: Mapped[str | None] = mapped_column(String(36), nullable=True, unique=True)
+    pos_order_no: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    actor_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class BreakfastGuestSlot(Base):
+    __tablename__ = 'breakfast_guest_slots'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    allowance_id: Mapped[int] = mapped_column(ForeignKey('breakfast_allowances.id'), nullable=False, index=True)
+    reservation_id: Mapped[str] = mapped_column(ForeignKey('breakfast_reservations.id'), nullable=False, index=True)
+    guest_slot: Mapped[int] = mapped_column(Integer, nullable=False)
+    charge_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    __table_args__ = (UniqueConstraint('allowance_id', 'guest_slot', name='uq_breakfast_guest_slot'),)

@@ -119,6 +119,18 @@ def add_breakfast_log(
     user=Depends(require_permissions('staff_meals.manage')),
 ):
     try:
+        # A booking with a confirmed dated entitlement uses POS exclusively.
+        # Lock the same booking row as confirmation/reservation to prevent races.
+        if payload.booking_id:
+            from app.models.entities import Booking, BreakfastAllowance
+            from app.core.business_clock import business_today
+            booking = db.query(Booking).filter_by(id=payload.booking_id).with_for_update().first()
+            from datetime import date
+            raw_date=payload.meal_date or (booking.check_in if booking else None) or business_today()
+            try:meal_date=date.fromisoformat(str(raw_date).strip()[:10]).isoformat()
+            except ValueError:raise ValueError('A verified breakfast meal date is required.')
+            if db.query(BreakfastAllowance).filter_by(booking_id=payload.booking_id,service_date=meal_date).first():
+                raise ValueError('This breakfast uses confirmed POS guest slots. Do not post another legacy breakfast log.')
         return create_room_breakfast_log(db, payload, username=getattr(user, 'username', None))
     except ValueError as e:
         db.rollback()

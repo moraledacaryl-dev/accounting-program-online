@@ -24,11 +24,11 @@ pytestmark = pytest.mark.skipif(engine.dialect.name != 'postgresql', reason='Pos
 def test_postgresql_migration_head_and_auth_security_tables_exist():
     with engine.connect() as connection:
         head = connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-        assert head == '0018_staff_password_change'
+        assert head == '0019_breakfast_entitlement'
         columns = set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'")).scalars())
         assert {'must_change_password', 'session_version'} <= columns
         tables = set(connection.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'")).scalars())
-    for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots'):
+    for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots'):
         assert table in tables
 
 
@@ -94,3 +94,34 @@ def test_postgresql_operations_outbox_event_id_is_idempotent(monkeypatch):
         replay = enqueue_operations_event(db, event_id=event_id, event_type='pass68.test', title='Pass 68 PostgreSQL outbox', summary='replay', payload={'marker': marker}); assert replay is not None; db.commit(); assert replay.id == first_id
         assert db.query(OperationsOutboxEvent).filter(OperationsOutboxEvent.event_id == event_id).count() == 1
         db.query(OperationsOutboxEvent).filter(OperationsOutboxEvent.event_id == event_id).delete(); db.commit()
+
+
+def test_postgresql_breakfast_guest_slot_concurrent_reservation():
+    from datetime import date, timedelta
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.core.business_clock import business_today
+    from app.models.entities import Booking, BreakfastAllowance, BreakfastGuestSlot, BreakfastReservation
+    from app.services.breakfast_entitlement import ConfirmAllowance, Reserve, EntitlementConflict, confirm, reserve
+
+    day = date.fromisoformat(business_today())
+    with SessionLocal() as db:
+        booking = Booking(guest_name='Synthetic breakfast concurrency '+uuid4().hex, room_name='CI Room', status='checked_in', check_in=(day-timedelta(days=1)).isoformat(), check_out=day.isoformat(), breakfast_included=1)
+        db.add(booking); db.commit(); bid=booking.id
+        confirm(db,bid,day,ConfirmAllowance(included_count=1,confirmed=True),'synthetic-ci')
+    barrier = Barrier(2)
+    def worker():
+        with SessionLocal() as db:
+            payload=Reserve(client_request_id=str(uuid4()),booking_id=bid,service_date=day,actor_id=1,choices=[{'guest_slot':1,'charge_kind':'included','catalog_item_id':1}])
+            barrier.wait(timeout=10)
+            try:
+                return reserve(db,payload)['reservation_id']
+            except EntitlementConflict:
+                db.rollback(); return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _: worker(), range(2)))
+    assert len([x for x in results if x])==1
+    with SessionLocal() as db:
+        allowance=db.query(BreakfastAllowance).filter_by(booking_id=bid).one()
+        assert db.query(BreakfastGuestSlot).filter_by(allowance_id=allowance.id).count()==1
+        assert db.query(BreakfastReservation).filter_by(allowance_id=allowance.id).count()==1
