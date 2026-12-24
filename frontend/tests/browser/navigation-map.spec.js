@@ -40,13 +40,32 @@ for (const [group, routes] of Object.entries(routeGroups)) for (const route of r
 test('inventory includes every static and dynamic page source', () => {
   const root = path.resolve(__dirname, '../../app');
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
-  // Authentication screens intentionally have no sidebar and are audited separately.
-  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password'];
+  // Authentication and the three explicit training-only screens are audited separately.
+  // Every page remains enumerated: an additional unreviewed training page must fail.
+  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/training', '/training/assessments', '/training/management'];
   for (const route of sourceRoutes) {
     if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);
   }
 });
+for (const [route, disabledMessage] of [
+  ['/training', 'Open Accounting Training'],
+  ['/training/assessments', 'Final checks are available in Accounting Training'],
+  ['/training/management', 'Trainer review is available only in Accounting Training.'],
+]) test(`training route stays inert in the normal app build: ${route}`, async ({ page }) => {
+  const trainingRequests = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/training/')) trainingRequests.push(request.url());
+  });
+  await fixture(page);
+  await page.goto(route);
+  await expect(page.getByText(disabledMessage,{exact:true})).toBeVisible();
+  await expect(page.locator('.sidebar a[href^="/training"]')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Start training',exact:true})).toHaveCount(0);
+  await expect(page.getByLabel('Trainer access code')).toHaveCount(0);
+  expect(trainingRequests).toEqual([]);
+});
+
 test('temporary password screen is an authentication route, not a workspace destination', async ({ page }) => {
   let required = true;
   const submitted = [];
