@@ -31,17 +31,20 @@ def ctx(monkeypatch):
     engine.dispose()
 
 def path(bid,day):return f'/breakfast/allowances/{bid}/{day}'
-def body(bid,day,slots,request_id=None):
-    return {'client_request_id':request_id or str(uuid.uuid4()),'booking_id':bid,'service_date':day,'actor_id':12,
+def body(bid,day,slots,request_id=None,quote='200.00'):
+    return {'client_request_id':request_id or str(uuid.uuid4()),'booking_id':bid,'service_date':day,'actor_id':12,'expected_additional_price':quote,
             'choices':[{'guest_slot':slot,'charge_kind':kind,'catalog_item_id':1,'note':note} for slot,kind,note in slots]}
 def test_explicit_allowance_partial_and_additional_booking_slot_idempotency(ctx):
     db,actor,c,bid,day,h=ctx
     p=body(bid,day,[(1,'included','No onion')])
     assert c.post('/breakfast/service/reserve',json=p,headers=h).status_code==400
     assert c.put(path(bid,day),json={'included_count':3,'confirmed':True}).status_code==400
-    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==200
+    confirmed=c.put(path(bid,day),json={'included_count':2,'confirmed':True})
+    assert confirmed.status_code==200 and confirmed.json()['configured'] is True
+    assert confirmed.json()==c.get(path(bid,day)).json()
+    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).json()==confirmed.json()
     first=c.post('/breakfast/service/reserve',json=p,headers=h);assert first.status_code==200,first.text
-    assert first.json()['base_total']==0 and first.json()['choices'][0]['note']=='No onion'
+    assert first.json()['base_total']=='0.00' and first.json()['choices'][0]['note']=='No onion'
     assert c.get(path(bid,day)).json()['included_remaining']==1
     assert c.post('/breakfast/service/reserve',json=p,headers=h).json()==first.json()
     changed={**p,'choices':[{'guest_slot':1,'charge_kind':'included','catalog_item_id':1,'note':'Changed'}]}
@@ -50,7 +53,7 @@ def test_explicit_allowance_partial_and_additional_booking_slot_idempotency(ctx)
     assert c.post('/breakfast/service/reserve',json=body(bid,day,[(3,'included','')]),headers=h).status_code==400
     second=body(bid,day,[(2,'included','Eggs well done'),(3,'additional','No sauce')])
     r=c.post('/breakfast/service/reserve',json=second,headers=h);assert r.status_code==200,r.text
-    assert [x['base_price'] for x in r.json()['choices']]==[0,200]
+    assert [x['base_price'] for x in r.json()['choices']]==['0.00','200.00']
     assert c.get(path(bid,day)).json()['included_remaining']==0
     assert c.put(path(bid,day),json={'included_count':1,'confirmed':True}).status_code==409
     assert c.post('/breakfast/service/link/'+second['client_request_id'],json={'pos_order_uuid':str(uuid.uuid4()),'pos_order_no':'P-1'},headers=h).status_code==409
@@ -67,6 +70,7 @@ def test_privacy_and_legacy_conflict(ctx,monkeypatch):
     actor.permissions={'bookings.view'}
     assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==403
     assert c.get('/breakfast/service/allowances/'+day).status_code==401
+    assert c.get('/breakfast/service/allowances/'+day,headers={'X-Breakfast-Service-Key':'incorrect-synthetic-key'}).status_code==401
     monkeypatch.delenv('ACCOUNTING_POS_BREAKFAST_KEY')
     actor.permissions={'bookings.edit','bookings.view'}
     assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==503
@@ -125,3 +129,45 @@ def test_legacy_timestamp_or_unknown_date_cannot_double_redeem(ctx,legacy_date_k
     db.commit()
     assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==409
     assert db.query(BreakfastAllowance).count()==0
+
+
+def test_owner_price_changed_new_reservations_only_and_stale_quote_safe(ctx):
+    from app.services.system_settings_service import save_system_settings
+    db,actor,c,bid,day,h=ctx
+    initial=c.get(path(bid,day)).json();assert initial['additional_price']=='200.00'
+    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==200
+    original=body(bid,day,[(3,'additional','First extra')])
+    first=c.post('/breakfast/service/reserve',json=original,headers=h);assert first.status_code==200,first.text
+    assert first.json()['additional_price_snapshot']=='200.00' and first.json()['base_total']=='200.00'
+    save_system_settings(db,{'hospitality':{'additional_breakfast_price':'235.50'}},updated_by='fixture-owner')
+    assert c.get(path(bid,day)).json()['additional_price']=='235.50'
+    assert c.post('/breakfast/service/reserve',json=original,headers=h).json()==first.json()
+    stale=body(bid,day,[(4,'additional','New extra')])
+    rejected=c.post('/breakfast/service/reserve',json=stale,headers=h)
+    assert rejected.status_code==409 and rejected.json()['detail']['code']=='breakfast_quote_changed'
+    assert db.query(BreakfastReservation).count()==1 and db.query(BreakfastGuestSlot).count()==1
+    exact=body(bid,day,[(4,'additional','New extra')],quote='235.50')
+    updated=c.post('/breakfast/service/reserve',json=exact,headers=h)
+    assert updated.status_code==200,updated.text
+    assert updated.json()['base_total']=='235.50' and updated.json()['choices'][0]['base_price']=='235.50'
+    assert db.query(MoneyTransaction).count()==db.query(JournalEntry).count()==db.query(StockMovement).count()==0
+
+
+def test_daily_reset_excludes_arrival_and_allows_checkout_morning_after_checkout(ctx,monkeypatch):
+    from app.services import breakfast_entitlement as service
+    db,actor,c,bid,day,h=ctx
+    now=date.fromisoformat(day);prior=(now-timedelta(days=1)).isoformat();arrival=(now-timedelta(days=2)).isoformat()
+    b=db.get(Booking,bid);b.check_in=arrival;db.commit()
+    assert c.put(path(bid,arrival),json={'included_count':2,'confirmed':True}).status_code==400
+    monkeypatch.setattr(service,'business_today',lambda:prior)
+    assert c.put(path(bid,prior),json={'included_count':2,'confirmed':True}).status_code==200
+    assert c.post('/breakfast/service/reserve',json=body(bid,prior,[(1,'included','Prior morning')]),headers=h).status_code==200
+    monkeypatch.setattr(service,'business_today',lambda:day)
+    b=db.get(Booking,bid);b.status='checked_out';db.commit()
+    confirmed=c.put(path(bid,day),json={'included_count':2,'confirmed':True});assert confirmed.status_code==200,confirmed.text
+    assert confirmed.json()['included_remaining']==2
+    current=c.get('/breakfast/service/allowances/'+day,headers=h);assert current.status_code==200 and len(current.json())==1
+    assert c.get('/breakfast/service/allowances/'+prior,headers=h).json()==[]
+    assert c.post('/breakfast/service/reserve',json=body(bid,day,[(1,'included','Checkout morning')]),headers=h).status_code==200
+    assert db.query(BreakfastGuestSlot).count()==2
+    assert c.put(path(bid,(now+timedelta(days=1)).isoformat()),json={'included_count':2,'confirmed':True}).status_code==400

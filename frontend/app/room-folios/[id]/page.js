@@ -2,7 +2,7 @@
 import { businessDateISO } from '../../../lib/businessDate';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createRoomFolioLine,
   deleteRoomFolioLine,
@@ -83,11 +83,15 @@ export default function RoomFolioDetailPage({ params }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [pendingStatus, setPendingStatus] = useState('');
+  const [savingLine, setSavingLine] = useState(false);
+  const pendingExtraBed = useRef(null);
+  const newExtraBed = !editingLineId && lineForm.line_type === 'extra_bed';
 
   async function load() {
     const row = await fetchRoomFolio(folioId);
     setFolio(row || null);
     setNotesForm(row?.notes || '');
+    return row;
   }
 
   useEffect(() => {
@@ -120,6 +124,8 @@ export default function RoomFolioDetailPage({ params }) {
     e.preventDefault();
     setError('');
     setNotice('');
+    if (savingLine) return;
+    setSavingLine(true);
     try {
       const payload = {
         line_type: lineForm.line_type,
@@ -136,6 +142,17 @@ export default function RoomFolioDetailPage({ params }) {
         return;
       }
 
+      if (newExtraBed) {
+        if (!Number.isInteger(payload.quantity) || payload.quantity < 1 || folio?.extra_bed_unit_fee == null) {
+          setError('Enter a whole number of beds and check the current price.');
+          return;
+        }
+        if (!pendingExtraBed.current) pendingExtraBed.current = crypto.randomUUID();
+        payload.request_id = pendingExtraBed.current;
+        payload.unit_price = Number(lineForm.unit_price);
+        payload.amount = null;
+      }
+
       if (editingLineId) {
         await updateRoomFolioLine(editingLineId, payload);
         setNotice('Folio line updated.');
@@ -143,11 +160,20 @@ export default function RoomFolioDetailPage({ params }) {
         await createRoomFolioLine(folioId, payload);
         setNotice('Folio line added.');
       }
+      pendingExtraBed.current = null;
       setEditingLineId(null);
       setLineForm({ ...EMPTY_LINE, transaction_date: todayIso() });
       await load();
     } catch (err) {
       setError(err.message || 'Failed to save folio line.');
+      if (newExtraBed && String(err.message || '').includes('price changed')) {
+        const updated = await load().catch(() => null);
+        setLineForm((f) => ({ ...f, unit_price: updated?.extra_bed_unit_fee ?? '', amount: '' }));
+        setError('The price changed. Check the updated price and tap Add again.');
+        pendingExtraBed.current = null;
+      }
+    } finally {
+      setSavingLine(false);
     }
   }
 
@@ -325,20 +351,24 @@ export default function RoomFolioDetailPage({ params }) {
           <form onSubmit={submitLine} className="stack">
             <div className="form-grid">
               <label>Type
-                <select value={lineForm.line_type} onChange={(e) => setLineForm((f) => ({ ...f, line_type: e.target.value }))}>
+                <select value={lineForm.line_type} onChange={(e) => {
+                  const type = e.target.value;
+                  setLineForm((f) => ({ ...f, line_type: type, ...(type === 'extra_bed' && !editingLineId ? { description: 'Extra bed', quantity: '1', unit_price: folio?.extra_bed_unit_fee ?? '', amount: '' } : f.line_type === 'extra_bed' && !editingLineId ? { description: '', unit_price: '0', amount: '' } : {}) }));
+                }}>
                   {LINE_TYPES.map((value) => <option key={value} value={value}>{LINE_LABELS[value] || value}</option>)}
                 </select>
               </label>
               <label>Description<input required value={lineForm.description} onChange={(e) => setLineForm((f) => ({ ...f, description: e.target.value }))} /></label>
               <label>Date<input type="date" value={lineForm.transaction_date} onChange={(e) => setLineForm((f) => ({ ...f, transaction_date: e.target.value }))} /></label>
-              <label>Quantity<input type="number" min="0" step="0.01" value={lineForm.quantity} onChange={(e) => setLineForm((f) => ({ ...f, quantity: e.target.value }))} /></label>
-              <label>Unit Price<input type="number" min="0" step="0.01" value={lineForm.unit_price} onChange={(e) => setLineForm((f) => ({ ...f, unit_price: e.target.value }))} /></label>
-              <label>Amount (optional override)<input type="number" step="0.01" value={lineForm.amount} onChange={(e) => setLineForm((f) => ({ ...f, amount: e.target.value }))} /></label>
+              <label>{newExtraBed ? 'Number of beds' : 'Quantity'}<input type="number" min={newExtraBed ? "1" : "0"} step={newExtraBed ? "1" : "0.01"} value={lineForm.quantity} onChange={(e) => setLineForm((f) => ({ ...f, quantity: e.target.value }))} /></label>
+              <label>{newExtraBed ? 'Price per bed (₱)' : 'Unit Price'}<input readOnly={newExtraBed} type="number" min="0" step="0.01" value={lineForm.unit_price} onChange={(e) => setLineForm((f) => ({ ...f, unit_price: e.target.value }))} /></label>
+              {newExtraBed ? <label>Total (₱)<output>{php(Number(lineForm.quantity) * Number(lineForm.unit_price))}</output></label> : <label>Amount (optional override)<input type="number" step="0.01" value={lineForm.amount} onChange={(e) => setLineForm((f) => ({ ...f, amount: e.target.value }))} /></label>}
               <label>Reference<input value={lineForm.reference_no} onChange={(e) => setLineForm((f) => ({ ...f, reference_no: e.target.value }))} /></label>
             </div>
             <label>Notes<textarea value={lineForm.notes} onChange={(e) => setLineForm((f) => ({ ...f, notes: e.target.value }))} /></label>
             <div className="row wrap">
-              <button type="submit">{editingLineId ? 'Update Line' : 'Add Line'}</button>
+              {newExtraBed && sortedLines.some((row) => row.line_type === 'extra_bed') && <p className="muted">Extra beds are already on this folio. Add only beds not yet charged.</p>}
+              <button type="submit" disabled={savingLine || (newExtraBed && folio?.extra_bed_unit_fee == null)}>{savingLine ? 'Saving…' : editingLineId ? 'Update Line' : newExtraBed ? 'Add extra bed charge' : 'Add Line'}</button>
               {editingLineId && (
                 <button type="button" className="secondary" onClick={() => {
                   setEditingLineId(null);
@@ -399,7 +429,7 @@ export default function RoomFolioDetailPage({ params }) {
                 <td>{Number(row.quantity || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
                 <td>{Number(row.unit_price || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                 <td>{php(row.amount || 0)}</td>
-                <td>{row.reference_no || '-'}<br /><span className="small muted">{row.external_source ? `Source: ${row.external_source}` : row.linked_money_transaction_id ? `Money TX #${row.linked_money_transaction_id}` : 'Manual'}</span></td>
+                <td>{row.reference_no || '-'}<br /><span className="small muted">{row.external_source === 'accounting_guest_charge' ? 'Saved guest charge' : row.external_source ? `Source: ${row.external_source}` : row.linked_money_transaction_id ? `Money TX #${row.linked_money_transaction_id}` : 'Manual'}</span></td>
                 <td className="row wrap">
                   {!row.external_source && !row.linked_money_transaction_id && folio.status === 'open' && <button type="button" className="secondary" onClick={() => editLine(row)}>Edit</button>}
                   <button type="button" className="secondary" onClick={() => transferLine(row)}>Transfer</button>

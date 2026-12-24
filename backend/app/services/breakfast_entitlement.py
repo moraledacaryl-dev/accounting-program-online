@@ -1,13 +1,18 @@
 """Booking/day/guest-slot authority only. Never creates journal, cash, folio or stock entries."""
 from datetime import date
+from decimal import Decimal
 import hashlib, json, uuid
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from sqlalchemy.exc import IntegrityError
 from app.models.entities import Booking, BreakfastAllowance, BreakfastReservation, BreakfastGuestSlot, RoomBreakfastLog
 from app.core.business_clock import business_today
+from app.services.system_settings_service import guest_charge_settings
 
 class EntitlementConflict(ValueError): pass
+class BreakfastQuoteChanged(ValueError): pass
+QUOTE_CHANGED = 'Breakfast price changed. Refresh and review before sending. No reservation was created.'
+LEGACY_ADDITIONAL_PRICE = Decimal('200.00')
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -33,6 +38,11 @@ class Reserve(StrictModel):
     booking_id: StrictInt = Field(gt=0)
     service_date: date
     actor_id: StrictInt = Field(gt=0)
+    expected_additional_price: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
+    @field_validator('expected_additional_price')
+    @classmethod
+    def normalize_price(cls,value):
+        return value.quantize(Decimal('0.01')) if value is not None else None
     choices: list[Choice] = Field(min_length=1,max_length=100)
     extras: list[Extra] = Field(default_factory=list,max_length=100)
     @field_validator('client_request_id')
@@ -50,16 +60,28 @@ class Link(StrictModel):
 def order_identity(request_id):
     return str(uuid.uuid5(uuid.NAMESPACE_URL,f'hidden-oasis-pos/order-create/{request_id}'))
 
-def locked_booking(db, booking_id, service_date, *, current=False):
-    b=db.query(Booking).filter(Booking.id==booking_id).with_for_update().populate_existing().first()
-    if not b or b.status not in {'confirmed','checked_in'}:
-        raise ValueError('A confirmed or checked-in booking is required.')
+def eligible_booking(b, service_date):
+    if not b or b.status not in {'confirmed','checked_in','checked_out'}:return False
     try:
         start=date.fromisoformat(str(b.check_in)[:10]);end=date.fromisoformat(str(b.check_out)[:10])
-    except ValueError: raise ValueError('Booking must have verified stay dates.') from None
-    if not start<=service_date<=end: raise ValueError('Service date is outside the verified stay.')
+    except ValueError:return False
+    # Each overnight stay has one allowance per morning, excluding arrival day.
+    # A checked-out booking remains eligible only on today's exact departure morning.
+    if not start<service_date<=end:return False
+    if b.status=='checked_out' and (service_date!=end or service_date.isoformat()!=business_today()):return False
+    return True
+
+def locked_booking(db, booking_id, service_date, *, current=False):
+    b=db.query(Booking).filter(Booking.id==booking_id).with_for_update().populate_existing().first()
+    if not eligible_booking(b,service_date):
+        raise ValueError('Breakfast is available each morning after check-in through the verified checkout date.')
     if current and service_date.isoformat()!=business_today():raise ValueError('Breakfast orders require today’s explicitly confirmed service date.')
     return b
+
+def additional_price(db):
+    return guest_charge_settings(db)['additional_breakfast_price'].quantize(Decimal('0.01'))
+
+def price_text(value):return format(value.quantize(Decimal('0.01')),'f')
 
 def allowance_for(db,booking_id,service_date):
     return db.query(BreakfastAllowance).filter_by(booking_id=booking_id,service_date=service_date.isoformat()).with_for_update().first()
@@ -70,7 +92,7 @@ def state(db,a):
     return {'booking_id':a.booking_id,'service_date':a.service_date,'included_count':a.included_count,
             'included_remaining':len(set(range(1,a.included_count+1))-occupied),'used_slots':sorted(occupied),
             'available_included_slots':[slot for slot in range(1,a.included_count+1) if slot not in occupied],
-            'additional_price':200,'confirmed':True}
+            'additional_price':price_text(additional_price(db)),'confirmed':True}
 
 def legacy_breakfast_evidence(db,booking_id,service_date):
     # Historical logs use loose strings. Normalize known ISO date/timestamp
@@ -104,22 +126,33 @@ def reservation_view(db,row):
     payload=json.loads(row.request_json)
     a=db.get(BreakfastAllowance,row.allowance_id)
     b=db.get(Booking,a.booking_id)
+    # Historical pre-settings reservations used the fixed ₱200 contract. Never reprice them.
+    snapshot=Decimal(str(payload.get('additional_price_snapshot',LEGACY_ADDITIONAL_PRICE)))
+    lines=[{**c,'base_price':price_text(Decimal('0') if c['charge_kind']=='included' else snapshot)} for c in payload['choices']]
+    total=sum((Decimal(c['base_price']) for c in lines),Decimal('0'))
     return {'booking_key':b.external_booking_id or f'accounting:{b.id}','room_name':b.room_name,'reservation_id':row.id,'booking_id':a.booking_id,'service_date':a.service_date,
-            'choices':[{**c,'base_price':0 if c['charge_kind']=='included' else 200} for c in payload['choices']],
-            'extras':payload['extras'],'base_total':sum(200 for c in payload['choices'] if c['charge_kind']=='additional'),
+            'choices':lines,'extras':payload['extras'],'base_total':price_text(total),'additional_price_snapshot':price_text(snapshot),
             'pos_order_uuid':row.pos_order_uuid,'pos_order_no':row.pos_order_no,'state':'linked' if row.pos_order_uuid else 'reserved'}
 
+def request_hash(data):
+    return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+def same_request(row,payload,digest):
+    if row.request_digest==digest:return True
+    stored=json.loads(row.request_json)
+    # A legacy reservation predates the expected-quote field. Only its original fixed price may replay.
+    if 'additional_price_snapshot' in stored or payload.expected_additional_price not in (None,LEGACY_ADDITIONAL_PRICE):return False
+    legacy=payload.model_dump(mode='json',exclude={'expected_additional_price'})
+    return row.request_digest==request_hash(legacy)
+
 def replay_view(db,row,payload,digest):
-    if row.request_digest!=digest:raise EntitlementConflict('Breakfast request ID was used with different details.')
+    if not same_request(row,payload,digest):raise EntitlementConflict('Breakfast request ID was used with different details.')
     if not row.pos_order_uuid:
-        # Pending reservation is not perpetual permission to create a new
-        # ticket after checkout/cancellation or a different business date.
         locked_booking(db,payload.booking_id,payload.service_date,current=True)
     return reservation_view(db,row)
 
 def reserve(db,payload):
-    data=payload.model_dump(mode='json');raw=json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False)
-    digest=hashlib.sha256(raw.encode()).hexdigest()
+    data=payload.model_dump(mode='json');digest=request_hash(data)
     # Identity is immutable, including actor, choices and notes.
     old=db.get(BreakfastReservation,payload.client_request_id)
     if old:
@@ -139,6 +172,11 @@ def reserve(db,payload):
     for c in payload.choices:
         expected='included' if c.guest_slot<=a.included_count else 'additional'
         if c.charge_kind!=expected:raise ValueError('Guest slot does not match the confirmed included/additional count.')
+    snapshot=additional_price(db)
+    if any(c.charge_kind=='additional' for c in payload.choices) and payload.expected_additional_price!=snapshot:
+        raise BreakfastQuoteChanged(QUOTE_CHANGED)
+    # Store server-controlled immutable quote evidence; request digest remains the original client request.
+    raw=json.dumps({**data,'additional_price_snapshot':price_text(snapshot)},sort_keys=True,separators=(',',':'),allow_nan=False)
     row=BreakfastReservation(id=payload.client_request_id,allowance_id=a.id,request_digest=digest,request_json=raw,actor_id=payload.actor_id)
     try:
         db.add(row);db.flush()
@@ -146,7 +184,7 @@ def reserve(db,payload):
         db.commit()
     except IntegrityError:
         db.rollback();old=db.get(BreakfastReservation,payload.client_request_id)
-        if old and old.request_digest==digest:return replay_view(db,old,payload,digest)
+        if old and same_request(old,payload,digest):return replay_view(db,old,payload,digest)
         raise EntitlementConflict('Breakfast guest slot or request was reserved concurrently. Check the original order.') from None
     return reservation_view(db,row)
 

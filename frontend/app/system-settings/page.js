@@ -9,7 +9,7 @@ const SECTIONS = [
   { key: 'code_generation', label: 'Code Generation', hint: 'Numbering and document codes' },
   { key: 'financial_defaults', label: 'Financial', hint: 'Accounts and reconciliation defaults' },
   { key: 'workflow', label: 'Workflow', hint: 'Approvals and period controls' },
-  { key: 'hospitality', label: 'Hospitality', hint: 'Booking and stay defaults' },
+  { key: 'hospitality', label: 'Hospitality', hint: 'Booking, stay and guest charge defaults' },
   { key: 'payroll', label: 'Payroll', hint: 'Payroll period and review defaults' },
   { key: 'ui', label: 'UI Defaults', hint: 'Density and landing behavior' },
 ];
@@ -341,6 +341,9 @@ export default function SystemSettingsPage() {
                 <label>Default Check-in Time<input value={settings.hospitality?.default_check_in_time || ''} onChange={(e) => patchSection('hospitality', { default_check_in_time: e.target.value })} /></label>
                 <label>Default Check-out Time<input value={settings.hospitality?.default_check_out_time || ''} onChange={(e) => patchSection('hospitality', { default_check_out_time: e.target.value })} /></label>
                 <label>Default Booking Status<input value={settings.hospitality?.default_booking_status || ''} onChange={(e) => patchSection('hospitality', { default_booking_status: e.target.value })} /></label>
+                <label>Additional breakfast (₱ each)<input type="number" min="0" max="1000000" step="0.01" readOnly={!meta.can_edit_guest_charge_prices} value={settings.hospitality?.additional_breakfast_price ?? ''} onChange={(e) => patchSection('hospitality', { additional_breakfast_price: e.target.value })} /></label>
+                <label>Extra bed (₱ each)<input type="number" min="0" max="1000000" step="0.01" readOnly={!meta.can_edit_guest_charge_prices} value={settings.hospitality?.extra_bed_unit_fee ?? ''} onChange={(e) => patchSection('hospitality', { extra_bed_unit_fee: e.target.value })} /></label>
+                <p className="muted">New charges use these prices. Existing guest charges stay the same.</p>
               </div>
             </section>
           )}
