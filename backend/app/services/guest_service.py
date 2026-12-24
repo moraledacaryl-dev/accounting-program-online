@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
@@ -17,6 +19,7 @@ from app.models.entities import (
     GuestPreference,
     GuestTag,
 )
+from app.services.system_settings_service import guest_charge_settings
 from app.schemas.guests import (
     BookingFolioAction,
     BookingFolioCreate,
@@ -622,7 +625,9 @@ def get_folio(db: Session, folio_id: int):
     )
     if not row:
         raise ValueError('Folio not found.')
-    return _serialize_folio(row)
+    result = _serialize_folio(row)
+    result['extra_bed_unit_fee'] = str(guest_charge_settings(db)['extra_bed_unit_fee'])
+    return result
 
 
 def create_folio(db: Session, payload: BookingFolioCreate):
@@ -696,9 +701,54 @@ def set_folio_status(db: Session, folio_id: int, payload: BookingFolioAction):
     return get_folio(db, row.id)
 
 
+def _extra_bed_values(payload: BookingFolioLineCreate, fee: Decimal) -> tuple[float, float, float]:
+    try:
+        quantity = Decimal(str(payload.quantity))
+        if not quantity.is_finite() or quantity <= 0 or quantity != quantity.to_integral_value() or quantity > 10000:
+            raise ValueError('Enter a whole number of extra beds (1 to 10,000).')
+        amount = (quantity * fee).quantize(Decimal('0.01'))
+        if 'unit_price' in payload.model_fields_set and Decimal(str(payload.unit_price)) != fee:
+            raise ValueError('Extra bed price changed. Reopen the form to see the current price.')
+        if payload.amount is not None and Decimal(str(payload.amount)) != amount:
+            raise ValueError('Extra bed amount must match the quantity and current price.')
+        return float(quantity), float(fee), float(amount)
+    except InvalidOperation:
+        raise ValueError('Invalid extra bed quantity or price.')
+
+
 def add_folio_line(db: Session, folio_id: int, payload: BookingFolioLineCreate, username: str | None = None):
     folio = _locked_folio(db, folio_id)
     _ensure_folio_lines_editable(folio)
+
+    line_type = _norm(payload.line_type) or 'manual_charge'
+    if line_type.lower() == 'extra_bed':
+        line_type = 'extra_bed'
+    line_key = None
+    if line_type == 'extra_bed':
+        try:
+            line_key = 'extra-bed:' + str(UUID(payload.request_id)) if payload.request_id else 'extra-bed:' + str(uuid4())
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('Invalid request ID.')
+        existing = db.query(BookingFolioLine).filter(
+            BookingFolioLine.folio_id == folio.id,
+            BookingFolioLine.external_source == 'accounting_guest_charge',
+            BookingFolioLine.external_line_key == line_key,
+        ).first()
+        if existing:
+            # Retry uses the recorded fee, even after a later settings change.
+            qty, unit_price, amount = _extra_bed_values(payload, Decimal(str(existing.unit_price)))
+            if tuple(Decimal(str(value)) for value in (qty, unit_price, amount)) != tuple(Decimal(str(value)) for value in (existing.quantity, existing.unit_price, existing.amount)) or any((
+                existing.description != (_norm(payload.description) or 'Folio line'),
+                bool(payload.transaction_date) and existing.transaction_date != _norm(payload.transaction_date),
+                existing.reference_no != _norm(payload.reference_no),
+                existing.notes != payload.notes,
+                existing.linked_money_transaction_id != payload.linked_money_transaction_id,
+                existing.linked_receivable_id != payload.linked_receivable_id,
+                existing.linked_payable_id != payload.linked_payable_id,
+                existing.linked_record_id != payload.linked_record_id,
+            )):
+                raise ValueError('This extra bed request was already saved with different details.')
+            return get_folio(db, folio.id)
 
     qty = float(payload.quantity or 0)
     if qty <= 0:
@@ -706,9 +756,14 @@ def add_folio_line(db: Session, folio_id: int, payload: BookingFolioLineCreate, 
     unit_price = float(payload.unit_price or 0)
     amount = float(payload.amount) if payload.amount is not None else round(qty * unit_price, 4)
 
+    if line_type == 'extra_bed':
+        qty, unit_price, amount = _extra_bed_values(payload, guest_charge_settings(db)['extra_bed_unit_fee'])
+
     row = BookingFolioLine(
         folio_id=folio.id,
-        line_type=_norm(payload.line_type) or 'manual_charge',
+        line_type=line_type,
+        external_source='accounting_guest_charge' if line_key else None,
+        external_line_key=line_key,
         description=_norm(payload.description) or 'Folio line',
         quantity=qty,
         unit_price=unit_price,
@@ -733,6 +788,10 @@ def update_folio_line(db: Session, folio_line_id: int, payload: BookingFolioLine
         raise ValueError('Folio line not found.')
     _ensure_folio_lines_editable(_locked_folio(db, row.folio_id))
     data = payload.model_dump(exclude_unset=True)
+    if row.external_source == 'accounting_guest_charge':
+        raise ValueError('Extra bed charges cannot be edited. Reverse the line to correct it.')
+    if (_norm(data.get('line_type')) or '').lower() == 'extra_bed' and (row.line_type or '').lower() != 'extra_bed':
+        raise ValueError('Add a new extra bed charge using the current price instead.')
 
     for key in (
         'line_type',

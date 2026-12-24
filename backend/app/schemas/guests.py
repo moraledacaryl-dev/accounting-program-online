@@ -67,6 +67,7 @@ class BookingFolioUpdate(BaseModel):
 
 
 class BookingFolioLineCreate(BaseModel):
+    request_id: str | None = None
     line_type: str
     description: str
     quantity: float = 1
