@@ -302,8 +302,8 @@ export default function DashboardPage() {
       {!!summary && (
         <>
           {ownerView && <OwnerOverview key={user?.id || user?.username} summary={summary} canViewCash={canAccess(user,'cashflow.view')} />}
-          {ownerView && canAccess(user,'cashflow.view') ? <details className="dashboard-secondary-details owner-cash-details"><summary>Cash, bills and collections</summary><section className="dashboard-metrics" aria-label="Today’s key indicators">
-            {primaryMetrics.filter(metric => !ownerView || canAccess(user,'cashflow.view')).map((metric) => (
+          {ownerView && canAccess(user,'cashflow.view') ? <details className="dashboard-secondary-details owner-cash-details"><summary>Bills, collections and reconciliation</summary><section className="dashboard-metrics" aria-label="Today’s key indicators">
+            {primaryMetrics.filter(metric => metric.label !== 'Cash and bank').map((metric) => (
               <Link href={metric.href} className="dashboard-metric dashboard-metric--link" key={metric.label}>
                 <div className="dashboard-metric-label">{metric.label}</div>
                 <div className="dashboard-metric-value">{metric.value}</div>
