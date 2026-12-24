@@ -607,6 +607,7 @@ class StaffMealCreate(BaseModel):
 
 
 class RoomBreakfastCreate(BaseModel):
+    charge_mode: Literal["included", "paid", "manual"] | None = None
     breakfast_no: str | None = None
     booking_id: int | None = None
     meal_date: str | None = None
