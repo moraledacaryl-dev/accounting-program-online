@@ -18,7 +18,7 @@ def configure(root: Path) -> Path:
         raise RuntimeError('This standalone build supports only its local training origin.')
     forbidden = [key for key, value in os.environ.items() if value and (
         key in {'DATABASE_URL', 'SECRET_KEY', 'UPLOADS_DIR', 'INTERNAL_API_URL', 'NEXT_PUBLIC_API_BASE'}
-        or 'INTEGRATION' in key or key.startswith(('ACCOUNTING_STAFF_PURCHASE_', 'INVENTORY_DELIVERY_')) or key.startswith(('PGHOST', 'PGDATABASE', 'PGUSER', 'PGPASSWORD')))]
+        or key.startswith('ACCOUNTING_POS_BREAKFAST_') or 'INTEGRATION' in key or key.startswith(('ACCOUNTING_STAFF_PURCHASE_', 'INVENTORY_DELIVERY_')) or key.startswith(('PGHOST', 'PGDATABASE', 'PGUSER', 'PGPASSWORD')))]
     if forbidden:
         raise RuntimeError('Training refuses inherited database, credential, API or integration configuration: ' + ', '.join(sorted(forbidden)))
     if os.environ.get('ENVIRONMENT', 'training') not in {'training', 'test'}:

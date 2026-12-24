@@ -21,7 +21,7 @@ from app.db.database import Base
 import app.models
 from app.models.entities import (
     AccountTransfer, Asset, AssetDepreciationLog, AssetDisposalLog, AssetMaintenanceLog,
-    BIRBookEntry, Booking, BookingFolio, BookingFolioLine, CashReconciliation,
+    BIRBookEntry, Booking, BookingFolio, BookingFolioLine, BreakfastAllowance, BreakfastReservation, BreakfastGuestSlot, CashReconciliation,
     ChartAccount, FinancialAccount, IntegrationReviewItem, JournalEntry, JournalLine,
     MoneyTransaction, Payable, PeriodLock, Receivable, Record, RecordSettlement, User,
 )
@@ -29,7 +29,7 @@ from app.schemas.cashflow import AccountTransferCreate, MoneyTransactionCreate
 from app.schemas.common import AssetDisposalCreate, JournalEntryCreate
 from app.services.cashflow_service import create_money_transaction, create_transfer, ensure_default_financial_accounts
 from app.services.permission_service import ensure_permissions_seed
-from training.curriculum import VERSION
+from training.curriculum import VERSION, BREAKFAST_PREVIEW_ID
 
 IDS = dict(actor=1, cash=101, bank=102, tx=201, transfer=201, ar=301, ap=401,
            folio=501, line=601, asset=701, journal=801, review=901)
@@ -55,7 +55,8 @@ def values(lesson, mode='guided'):
         'counted':5000-{'guided':20,'assisted':35,'independent':50}[mode],
         'counterparty':{'guided':'Practice Acacia Company','assisted':'Practice Narra Group','independent':'Practice Mahogany Events'}[mode],
         'reference':'TRN-'+lesson.id.upper()+'-'+mode.upper(), 'date':today,
-        'period':today[:7], 'remaining':10, 'excess_depreciation':30,
+        'period':today[:7], 'booking':551, 'prior_included':3, 'breakfast_count':{'guided':2,'assisted':3,'independent':1}[mode],
+        'previous_morning':(date.fromisoformat(today)-timedelta(days=1)).isoformat(), 'arrival':(date.fromisoformat(today)-timedelta(days=2)).isoformat(), 'remaining':10, 'excess_depreciation':30,
         'asset_name':'Practice equipment · '+mode, 'asset_cost':12000+amount, 'salvage':1200,
         'outstanding':800-amount}
 
@@ -216,7 +217,15 @@ def prepare(path, lesson, role, mode):
         if id=='read-close-control':
             db.add(CashReconciliation(financial_account_id=IDS['cash'],reconciliation_date=data['date'],shift_name='day',
                 opening_balance=5000,expected_closing=5000,actual_counted=5000,variance=0,status='closed',locked_at=data['date'],closed_at=data['date']))
-        if lesson.module=='H':
+        if id==BREAKFAST_PREVIEW_ID:
+            booking=Booking(id=data['booking'],guest_name='Fictional Preview Guest',room_name='Practice Room 04',status='checked_out' if mode=='independent' else 'checked_in',check_in=data['arrival'],check_out=data['date'],breakfast_included=3,gross_amount=1000,deposit_amount=1000)
+            db.add(booking);db.flush()
+            prior=BreakfastAllowance(booking_id=booking.id,service_date=data['previous_morning'],included_count=data['prior_included'],confirmed_by='practice_fixture')
+            db.add(prior);db.flush()
+            reservation=BreakfastReservation(id=str(uuid.uuid4()),allowance_id=prior.id,request_digest='0'*64,request_json='{}',actor_id=1)
+            db.add(reservation);db.flush()
+            db.add(BreakfastGuestSlot(allowance_id=prior.id,reservation_id=reservation.id,guest_slot=1,charge_kind='included'))
+        elif lesson.module=='H':
             booking=Booking(guest_name='Practice guest · '+mode,status='confirmed',check_in=data['date'],
                 check_out=(date.fromisoformat(data['date'])+timedelta(days=1)).isoformat(),gross_amount=1000,deposit_amount=1000)
             db.add(booking);db.flush()
@@ -353,6 +362,15 @@ def verify(db, lesson, mode, actions=()):
     elif id=='count-cash':
         rows=db.query(CashReconciliation).filter_by(financial_account_id=IDS['cash'],reconciliation_date=data['date']).all()
         result=len(rows)==1 and eq(rows[0].actual_counted,data['counted']) and eq(rows[0].expected_closing,5000) and eq(rows[0].variance,data['counted']-5000) and rows[0].notes=='Practice recount shows a documented shortage.' and eq(cash.current_balance,5000)
+    elif id==BREAKFAST_PREVIEW_ID:
+        rows=db.query(BreakfastAllowance).filter_by(booking_id=data['booking']).all()
+        prior=next((r for r in rows if r.service_date==data['previous_morning']),None)
+        current=next((r for r in rows if r.service_date==data['date']),None)
+        result=bool(len(rows)==2 and prior and prior.included_count==data['prior_included'] and prior.confirmed_by=='practice_fixture'
+            and current and current.included_count==data['breakfast_count'] and current.confirmed_by=='training_actor'
+            and db.query(BreakfastGuestSlot).count()==1 and db.query(BreakfastGuestSlot).filter_by(allowance_id=prior.id,guest_slot=1,charge_kind='included').count()==1
+            and db.query(BreakfastReservation).count()==1 and db.query(BreakfastReservation).filter_by(allowance_id=prior.id).count()==1
+            and _fingerprint(db)==data['fingerprint'] and eq(cash.current_balance,5000) and eq(bank.current_balance,10000))
     elif id=='folio-charge':
         rows=db.query(BookingFolioLine).filter_by(folio_id=IDS['folio'],reference_no=data['reference']).all()
         result=len(rows)==1 and rows[0].line_type=='minibar' and eq(rows[0].amount,data['amount']) and rows[0].created_by=='training_actor' and eq(cash.current_balance,5000)
