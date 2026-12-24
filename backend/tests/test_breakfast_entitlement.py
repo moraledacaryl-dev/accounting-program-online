@@ -70,6 +70,7 @@ def test_privacy_and_legacy_conflict(ctx,monkeypatch):
     actor.permissions={'bookings.view'}
     assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==403
     assert c.get('/breakfast/service/allowances/'+day).status_code==401
+    assert c.get('/breakfast/service/allowances/'+day,headers={'X-Breakfast-Service-Key':'incorrect-synthetic-key'}).status_code==401
     monkeypatch.delenv('ACCOUNTING_POS_BREAKFAST_KEY')
     actor.permissions={'bookings.edit','bookings.view'}
     assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==503
