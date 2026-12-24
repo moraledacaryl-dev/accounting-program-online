@@ -39,7 +39,10 @@ def test_explicit_allowance_partial_and_additional_booking_slot_idempotency(ctx)
     p=body(bid,day,[(1,'included','No onion')])
     assert c.post('/breakfast/service/reserve',json=p,headers=h).status_code==400
     assert c.put(path(bid,day),json={'included_count':3,'confirmed':True}).status_code==400
-    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==200
+    confirmed=c.put(path(bid,day),json={'included_count':2,'confirmed':True})
+    assert confirmed.status_code==200 and confirmed.json()['configured'] is True
+    assert confirmed.json()==c.get(path(bid,day)).json()
+    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).json()==confirmed.json()
     first=c.post('/breakfast/service/reserve',json=p,headers=h);assert first.status_code==200,first.text
     assert first.json()['base_total']==0 and first.json()['choices'][0]['note']=='No onion'
     assert c.get(path(bid,day)).json()['included_remaining']==1
