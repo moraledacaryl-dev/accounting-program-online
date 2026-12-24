@@ -1,6 +1,6 @@
 # Accounting Training curriculum
 
-Version 2026.11.28.2: 35 distinct source-backed lessons in 13 modules.
+Version 2026.12.24.1: 41 distinct source-backed lessons in 13 modules.
 
 | Module | Lesson | Assigned roles |
 | --- | --- | --- |
@@ -29,6 +29,7 @@ Version 2026.11.28.2: 35 distinct source-backed lessons in 13 modules.
 | I — Journals and the audit trail | Post a reviewed draft journal | Accounting, Manager, Owner |
 | I — Journals and the audit trail | Reverse a journal while retaining both entries | Accounting, Manager, Owner |
 | J — Read financial reports correctly | Distinguish profit from cash received | Accounting, Manager, Auditor, Owner |
+| J — Read financial reports correctly | Read the six business numbers (owner) | Owner |
 | J — Read financial reports correctly | Read the source and cutoff of an aging report | Accounting, Manager, Auditor, Owner |
 | K — Assets through their useful life | Register an asset with its useful life and salvage value | Accounting, Manager, Owner |
 | K — Assets through their useful life | Stop automatic depreciation at the remaining value | Accounting, Manager, Owner |
@@ -39,6 +40,11 @@ Version 2026.11.28.2: 35 distinct source-backed lessons in 13 modules.
 | L — Review work from connected teams | Separate a proposal from an accepted financial entry | Cashier, Accounting, Manager, Auditor, Owner |
 | M — BIR books and locked periods | Read selected BIR entries and their source | Accounting, Manager, Auditor, Owner |
 | M — BIR books and locked periods | Respect a locked accounting period | Accounting, Manager, Owner |
+| L — Review work from connected teams | Match an already-paid owner delivery | Accounting, Owner |
+| L — Review work from connected teams | Keep missing original payment evidence pending | Accounting, Owner |
+| L — Review work from connected teams | Match an existing staff reimbursement without paying twice | Owner |
+| L — Review work from connected teams | Link an existing supplier payable, not a duplicate bill | Owner |
+| L — Review work from connected teams | Never expose owner-only receipt or reimbursement proof | Cashier |
 
 Each role retains the source Accounting permissions. Three modes use different fictional task values. See TRAINER.md for assessment rules and coverage limits.
 
@@ -49,3 +55,8 @@ Operational baseline a117740c207a16957168477ace41bac3981cae5b. The isolated prac
 ### Approved local video pre-lesson
 
 For each owner-reviewed real-app demonstration, place the approved immutable MP4 in the isolated training data root approved-media directory and add a manifest entry keyed by exact lesson ID, {"approved":true,"file":"lesson.mp4","sha256":"<64 lowercase hex>"}. The trainer must verify footage matches the current real UI and contains only fictional data before adding the entry. Watch, learner declaration, and two server-scored questions precede practice when a valid approved clip is published. The course never claims actual attention or publishes missing clips; unapproved lessons remain guided practice for trainer review. The prelesson result is separate from source-verified practical assessment.
+
+### Dashboard addition
+Owner-only practice mirrors deployed dashboard UI at 58655d89. This is a read-only lesson. Cashier, Front Desk, Accounting Admin, Manager and Auditor roles do not gain this owner view. The existing training curriculum IDs and prior checks are unchanged.
+
+Current source 58655d89de6f9c57765fcb916486d6e27d66a89c includes private Staff payroll review and reference-only history. The standalone trainer preserves isolation and does not permit external or legacy payment actions. Owner-dashboard and caption-only role previews are pending approval, not published.

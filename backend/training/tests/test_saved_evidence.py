@@ -108,3 +108,15 @@ def test_a_security_error_is_not_mistaken_for_a_business_refusal(learner):
     assert perform(learner,lesson).status_code==403
     result=learner.post('/api/training/check',json={'answer':lesson.answer})
     assert not result.json()['passed']
+
+
+def test_private_staff_payroll_is_absent_from_cashier_inbox(learner):
+    lesson=BY_ID['cashier-private-review']
+    start(learner,lesson,role='cashier')
+    page=learner.get('/api/integration-review/page')
+    assert page.status_code==200,page.text
+    assert 'PRIVATE-PAYROLL-EXAMPLE' not in page.text
+    assert 'Private fictional payroll proof' not in page.text
+    assert learner.get('/api/integration-review/902').status_code==404
+    result=learner.post('/api/training/check',json={'answer':lesson.answer,'observation':'0'})
+    assert result.status_code==200 and result.json()['passed'],result.text

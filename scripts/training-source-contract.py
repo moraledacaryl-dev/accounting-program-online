@@ -19,7 +19,7 @@ def main():
     actual=sources()
     if args.record_reviewed_source:
         CONTRACT.parent.mkdir(parents=True,exist_ok=True)
-        CONTRACT.write_text(json.dumps({'accounting_baseline':'a117740c207a16957168477ace41bac3981cae5b','curriculum_version':'2026.12.24.1','reviewed_training_ui_fixes':['cash-count form retains and submits actual entered count','folio route reads Next dynamic parameters through useParams','training-only local identity, role and practice isolation kept while real source password enforcement and private review controls restored','reference-only original payment, staff reimbursement/payable, unmatched and cashier-private exercises'],'files':actual},indent=2)+'\n')
+        CONTRACT.write_text(json.dumps({'accounting_baseline':'58655d89de6f9c57765fcb916486d6e27d66a89c','curriculum_version':'2026.12.24.1','reviewed_training_ui_fixes':['cash-count form retains and submits actual entered count','folio route reads Next dynamic parameters through useParams','training-only local identity, role and practice isolation kept while real source password enforcement and private review controls restored','reference-only original payment, staff reimbursement/payable, unmatched and cashier-private exercises','owner dashboard and restricted historical payroll receipts; retain local source-isolation UI and API guards'],'files':actual},indent=2)+'\n')
     else:
         expected=json.loads(CONTRACT.read_text())['files']
         changed=sorted(name for name in set(expected)|set(actual) if expected.get(name)!=actual.get(name))

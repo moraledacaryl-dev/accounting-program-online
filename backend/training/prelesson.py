@@ -34,6 +34,8 @@ class Prelesson:
         lesson=self.lessons[lesson_id]
         first=(lesson.question, str(lesson.answer))
         second=('If a source payment or receipt already exists, should you post it again before verifying the original? Answer yes or no.', 'no') if lesson.module in {'B','C','E','F','L'} else ('May you change or invent a record only to make its total match the expected result? Answer yes or no.', 'no')
+        if lesson_id == 'owner-overview':
+            second=('Can prime cost be shown before food and labor costs are matched? Answer yes or no.', 'no')
         return (first,second)
 
     def state(self,learner_id,role,lesson_id,revision=None):

@@ -82,7 +82,7 @@ def accepted_linkage_audit(db: Session, *, source_app: str | None = None, findin
     """No database mutations, retries, journal postings or producer API calls."""
     query = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.status == 'accepted')
     if not include_private_deliveries:
-        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES))
+        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES), IntegrationReviewItem.source_app != 'staff')
     if source_app:
         query = query.filter(IntegrationReviewItem.source_app == source_app.strip().lower())
     rows = query.order_by(IntegrationReviewItem.id.desc()).all()
