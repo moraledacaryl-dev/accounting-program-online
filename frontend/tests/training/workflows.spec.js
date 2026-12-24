@@ -21,13 +21,24 @@ async function clickOutcome(page,control,step,lessonId){
  if(!step.outcome){await control.click();return;}
  const expected=normalizeOutcome('/api'+step.outcome).split('/');
  const method=step.outcome_method||'POST';
- const completed=page.waitForResponse(response=>{
-  const actual=normalizeOutcome(new URL(response.url()).pathname).split('/');
-  return response.request().method()===method&&actual.length===expected.length&&expected.every((part,i)=>part==='*'?/^\d+$/.test(actual[i]):part===actual[i]);
- },{timeout:30000});
+ const origin=new URL(page.url()).origin;
+ const matches=request=>{
+  const url=new URL(request.url());
+  const actual=normalizeOutcome(url.pathname).split('/');
+  return url.origin===origin&&request.method()===method&&actual.length===expected.length&&expected.every((part,i)=>part==='*'?/^\d+$/.test(actual[i]):part===actual[i]);
+ };
+ // Next canonicalizes collection-route trailing slashes with method-preserving
+ // 307/308 redirects. They are not business results; wait for the terminal
+ // response and verify every hop stays on the same authorized API route.
+ const completed=page.waitForResponse(response=>matches(response.request())&&![307,308].includes(response.status()),{timeout:30000});
  await control.click();
  const response=await completed;
- await response.finished();
+ for(let previous=response.request().redirectedFrom();previous;previous=previous.redirectedFrom()){
+  expect(matches(previous),lessonId+': unexpected source action redirect').toBe(true);
+  const redirect=await previous.response();
+  expect(redirect&&[307,308].includes(redirect.status()),lessonId+': source redirect changed method').toBe(true);
+ }
+ expect(await response.finished(),lessonId+': source response incomplete').toBeNull();
  const status=response.status();
  if(step.outcome_status)expect(status,lessonId+': source refusal '+step.outcome).toBe(step.outcome_status);
  else expect(response.ok(),lessonId+': source action '+step.outcome+' returned '+status).toBe(true);
