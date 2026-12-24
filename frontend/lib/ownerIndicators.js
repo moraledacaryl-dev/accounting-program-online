@@ -24,6 +24,6 @@ export function ownerIndicators({ summary, statements, management, loading = fal
     {label:'Net result',value:money(postedResult),note:postedResult === null ? statementNote : 'Posted journals only',href:'/reports?view=statements'},
     {label:'Cash and bank',value:money(cash !== null && bank !== null ? cash + bank : null),note:'Current recorded balance',href:'/cashflow'},
     {label:'Prime cost %',value:'—',note:'Needs matched food and labor costs',href:'/reports?view=payroll'},
-    {label:'Recorded waste',value:money(wasteCost),note:wasteCost === null ? (loading ? 'Loading…' : wasteCount === 0 ? 'No recorded waste' : 'Not available') : 'This month · recorded only',href:'/reports?view=operations'},
+    {label:'Recorded waste',value:money(wasteCost),note:wasteCost === null ? (loading ? 'Loading…' : wasteCount === 0 ? 'No recorded waste in Accounting' : 'Not available') : 'This month · Accounting records only',href:'/reports?view=operations'},
   ];
 }

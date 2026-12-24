@@ -306,7 +306,7 @@ def _visible_review_query(db: Session, *, status=None, source_app=None, financia
     """
     query = db.query(IntegrationReviewItem)
     if not include_private_deliveries:
-        query = query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES))
+        query = query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES), IntegrationReviewItem.source_app != 'staff')
     if status:
         query = query.filter(IntegrationReviewItem.status == status)
     if source_app:
@@ -349,9 +349,9 @@ def _visible_review_query(db: Session, *, status=None, source_app=None, financia
     return query
 
 
-def actionable_review_count(db: Session) -> int:
+def actionable_review_count(db: Session, *, include_private_deliveries=True) -> int:
     """Count the same pending rows a reviewer can actually open in the queue."""
-    return _visible_review_query(db).filter(
+    return _visible_review_query(db, include_private_deliveries=include_private_deliveries).filter(
         IntegrationReviewItem.status.in_(['ready_for_review', 'validation_failed'])
     ).count()
 
@@ -507,7 +507,7 @@ def delivery_evidence(rows, *, now=None) -> dict:
 def summary(db: Session, *, include_private_deliveries=True):
     query=db.query(IntegrationReviewItem)
     if not include_private_deliveries:
-        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES))
+        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES), IntegrationReviewItem.source_app != 'staff')
     rows=query.all()
     superseded_paid_ids = _staff_payroll_superseded_paid_ids(rows)
     # Resolve Approved/Paid partners from one snapshot, avoiding per-row SQL.

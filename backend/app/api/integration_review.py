@@ -64,7 +64,7 @@ def _private_delivery_access(db,user):
 
 def _require_delivery_access(db,user,item_id):
     row=get_item(db,item_id)
-    if is_delivery_row(row) and not _private_delivery_access(db,user):
+    if (is_delivery_row(row) or row.source_app == 'staff') and not _private_delivery_access(db,user):
         raise HTTPException(404,'Review item not found.')
     return row
 

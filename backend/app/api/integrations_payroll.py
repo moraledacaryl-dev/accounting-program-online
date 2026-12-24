@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_any_permissions
+from app.api.deps import require_permissions
 from app.core.settings import looks_like_placeholder_secret, settings
 from app.db.database import get_db
 from app.models.entities import ExternalEmployeeReference, IntegrationReceipt
@@ -280,7 +280,7 @@ async def receive_cash_advance_repayment(payload: dict[str, Any], db: Session = 
 async def review_queue(
     status: str | None = Query(default=None),
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('reports.view', 'approvals.view', 'cashflow.view')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
     query = db.query(IntegrationReceipt).filter(IntegrationReceipt.external_source == EXTERNAL_SOURCE)
     if status:
@@ -293,7 +293,7 @@ async def review_queue(
 async def receipts(
     status: str | None = Query(default=None),
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('reports.view', 'approvals.view', 'cashflow.view')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
     return await review_queue(status=status, db=db)
 
@@ -302,7 +302,7 @@ async def receipts(
 async def receipt_detail(
     receipt_id: int,
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('reports.view', 'approvals.view', 'cashflow.view')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
     return receipt_to_dict(get_receipt_or_404(db, receipt_id), include_payload=True)
 
@@ -312,15 +312,9 @@ async def update_review_status(
     receipt_id: int,
     status: str = Query(...),
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('approvals.manage', 'cashflow.money_in', 'cashflow.money_out')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
-    if status not in REVIEW_STATUSES:
-        raise HTTPException(status_code=400, detail='Unsupported review status')
-    row = get_receipt_or_404(db, receipt_id)
-    row.status = status
-    row.processed_at = _now() if status in TERMINAL_STATUSES | {'Already Applied'} else row.processed_at
-    db.commit()
-    return {'id': row.id, 'status': row.status}
+    raise HTTPException(status_code=410, detail='Historical payroll receipt only. Use Review Inbox for current Staff & Payroll financial events.')
 
 
 @router.post('/receipts/{receipt_id}/approve')
@@ -328,16 +322,9 @@ async def approve_receipt(
     receipt_id: int,
     approved_by: str = Query(default='accounting_user'),
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('approvals.manage', 'cashflow.money_in', 'cashflow.money_out')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
-    row = get_receipt_or_404(db, receipt_id)
-    if row.status in TERMINAL_STATUSES:
-        raise HTTPException(status_code=400, detail='Terminal receipts cannot be approved')
-    row.status = 'Ready to Post'
-    row.processed_at = _now()
-    update_outcome(row, {'approved_by': approved_by, 'approved_at': row.processed_at})
-    db.commit()
-    return receipt_to_dict(row, include_payload=False)
+    raise HTTPException(status_code=410, detail='Historical payroll receipt only. Use Review Inbox for current Staff & Payroll financial events.')
 
 
 @router.post('/receipts/{receipt_id}/reject')
@@ -346,17 +333,9 @@ async def reject_receipt(
     reason: str = Query(..., min_length=3),
     rejected_by: str = Query(default='accounting_user'),
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('approvals.manage', 'cashflow.money_in', 'cashflow.money_out')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
-    row = get_receipt_or_404(db, receipt_id)
-    if row.status == 'Posted':
-        raise HTTPException(status_code=400, detail='Posted receipts cannot be rejected')
-    row.status = 'Rejected'
-    row.error_message = reason
-    row.processed_at = _now()
-    update_outcome(row, {'rejected_by': rejected_by, 'rejected_at': row.processed_at, 'rejection_reason': reason})
-    db.commit()
-    return receipt_to_dict(row, include_payload=False)
+    raise HTTPException(status_code=410, detail='Historical payroll receipt only. Use Review Inbox for current Staff & Payroll financial events.')
 
 
 @router.post('/receipts/{receipt_id}/post')
@@ -365,24 +344,6 @@ async def post_receipt(
     posted_by: str = Query(default='accounting_user'),
     confirm: bool = Query(default=False),
     db: Session = Depends(get_db),
-    user=Depends(require_any_permissions('approvals.manage', 'cashflow.money_in', 'cashflow.money_out')),
+    user=Depends(require_permissions('integrations.manage')),
 ):
-    row = get_receipt_or_404(db, receipt_id)
-    if not confirm:
-        raise HTTPException(status_code=400, detail='Posting requires confirm=true')
-    if row.status != 'Ready to Post':
-        raise HTTPException(status_code=400, detail='Receipt must be approved before posting')
-    outcome = load_json(row.outcome)
-    if not outcome.get('totals', {}).get('balanced', False):
-        raise HTTPException(status_code=400, detail='Journal preview is not balanced')
-    row.status = 'Posted'
-    row.posted_by = posted_by
-    row.posted_at = _now()
-    row.processed_at = row.posted_at
-    update_outcome(row, {
-        'posted_by': posted_by,
-        'posted_at': row.posted_at,
-        'posting_note': 'Marked posted by Accounting review action. No silent journal posting occurred during import.',
-    })
-    db.commit()
-    return receipt_to_dict(row, include_payload=False)
+    raise HTTPException(status_code=410, detail='Historical payroll receipt only. Use Review Inbox for current Staff & Payroll financial events.')
