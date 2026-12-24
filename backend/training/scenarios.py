@@ -71,11 +71,12 @@ def practical_question(lesson, mode):
         'read-settled-folio':('What is the settled practice folio balance?',0),
         'read-trial-balance':('What is the trial balance debit total in this practice?',data['amount']),
         'read-profit':('What is the posted practice revenue total?',data['amount']),
+        'owner-overview':('How many pesos of posted revenue does Business at a glance show?',data['amount']),
         'read-aging':('What is the outstanding amount on the approved practice credit Record?',data['outstanding']),
         'read-asset-history':('How much depreciation has already been recorded on the practice asset?',80),
         'read-inbox':('Has the practice proposal been accepted? yes or no','no'),
         'prepaid-unmatched':('Can the unmatched original payment be linked? yes or no','no'),
-        'cashier-private-review':('How many private owner receipt reviews are visible to cashier?',0),
+        'cashier-private-review':('How many private owner payment or payroll reviews are visible to cashier?',0),
         'read-bir':('How many source Record entries are in the generated practice book?',1),
     }
     prompt,answer=choices.get(lesson.id,('', ''))
@@ -86,7 +87,7 @@ def inspection_endpoint(lesson, db=None):
         'read-account-position':'/api/cashflow/summary', 'find-before-retry':'/api/cashflow/ledger',
         'read-close-control':'/api/cashflow/ledger', 'read-settled-folio':'/api/room-folios/501',
         'read-trial-balance':'/api/reports/financial-statements', 'read-profit':'/api/reports/financial-statements',
-        'read-aging':'/api/reports/ar-ap-aging', 'read-asset-history':'/api/asset-registry/depreciation-logs',
+        'owner-overview':'/api/reports/financial-statements', 'read-aging':'/api/reports/ar-ap-aging', 'read-asset-history':'/api/asset-registry/depreciation-logs',
         'read-inbox':'/api/integration-review/page', 'prepaid-unmatched':'/api/integration-review/page', 'cashier-private-review':'/api/integration-review/page', 'read-bir':'/api/bir/books',
     }.get(lesson.id)
 
@@ -233,7 +234,7 @@ def prepare(path, lesson, role, mode):
         if id=='refuse-repeat-disposal':
             from app.api.asset_registry import dispose_asset
             dispose_asset(IDS['asset'],AssetDisposalCreate(disposal_date=data['date'],proceeds_amount=data['amount'],auto_post_accounting=True),db=db,user=FIXTURE_ACTOR)
-        if id in {'post-reviewed-journal','reverse-journal','locked-period','read-trial-balance','read-profit'}:
+        if id in {'post-reviewed-journal','reverse-journal','locked-period','read-trial-balance','read-profit','owner-overview'}:
             journal=_journal(db,data,draft=id in {'post-reviewed-journal','locked-period'})
             # JournalLine FKs must retain the real source-generated ID.
             data['journal']=journal.id
@@ -251,6 +252,13 @@ def prepare(path, lesson, role, mode):
                 status='ready_for_review',idempotency_key=data['reference']))
         if id in PRIVATE_REFERENCE_TASKS:
             _private_reference_fixture(db,lesson,data)
+        if id=='cashier-private-review':
+            db.add(IntegrationReviewItem(id=902, source_app='staff', source_event_id=data['reference']+'-PRIVATE-PAYROLL',
+                source_revision=1, source_entity_type='Payroll Run', source_entity_id='DEMO-PAYROLL', financial_effect='cash_out',
+                amount=100, currency='PHP', proposed_account_id=IDS['cash'],
+                payload_json=json.dumps({'title':'Private fictional payroll proof','reference_no':'PRIVATE-PAYROLL-EXAMPLE'}),
+                status='ready_for_review', idempotency_key=data['reference']+'-PRIVATE-PAYROLL'))
+
         if id=='read-bir':
             row=Record(module_slug='rooms',module_name='Rooms',category='Training',bucket='Training',item='Practice book record',
                 name=data['reference'],document_ref=data['reference'],amount=data['amount'],direction='income',payment_method='cash',
