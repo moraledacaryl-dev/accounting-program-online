@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { canAccess } from '../../lib/permissions';
-import { getDashboard } from '../../lib/api';
+import { getDashboard, fetchFinancialStatements, fetchManagementReport } from '../../lib/api';
+import { businessDateISO } from '../../lib/businessDate';
+import { ownerIndicators } from '../../lib/ownerIndicators';
 import { useAppShell } from '../../components/app-shell/AppShellContext';
 import './dashboard.css';
 
@@ -119,12 +121,37 @@ function DashboardTable({ card }) {
   );
 }
 
+function OwnerOverview({ summary, canViewCash }) {
+  const [results,setResults] = useState({ statements:null, management:null, loading:true });
+  useEffect(() => {
+    let active = true;
+    const endDate = businessDateISO(), startDate = `${endDate.slice(0,7)}-01`;
+    // Both endpoints already enforce reports.view. Keep failures independent.
+    Promise.allSettled([
+      fetchFinancialStatements({startDate,endDate,asOfDate:endDate}),
+      fetchManagementReport({startDate,endDate}),
+    ]).then(([financial,operating]) => {
+      if (active) setResults({statements: financial.status === 'fulfilled' ? financial.value : null, management: operating.status === 'fulfilled' ? operating.value : null, loading:false});
+    });
+    return () => { active = false; };
+  }, []);
+  const metrics = ownerIndicators({ summary:canViewCash ? summary : null, ...results }).filter(metric => canViewCash || metric.label !== 'Cash and bank');
+  return <section className="owner-overview" aria-label="Owner performance overview">
+    <div className="dashboard-section-heading"><div><div className="dashboard-eyebrow">This month</div><h2>Business at a glance</h2></div></div>
+    <p className="owner-overview-note">Posted records only. Missing or unmatched costs stay blank.</p>
+    <div className="owner-indicators">{metrics.map(metric => <Link href={metric.href} className="owner-indicator" key={metric.label}>
+      <span>{metric.label}</span><strong>{metric.value}</strong><small>{metric.note}</small><span className="owner-indicator-arrow" aria-hidden="true">↗</span>
+    </Link>)}</div>
+  </section>;
+}
+
 export default function DashboardPage() {
   const { user } = useAppShell();
   const canAny = (...keys) => keys.some((key) => canAccess(user, key));
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState('');
   const financeView = canAccess(user, 'reports.view') || canAccess(user, 'journals.view');
+  const ownerView = ['owner','admin'].includes(user?.role) && canAccess(user,'reports.view');
   const [activeTab, setActiveTab] = useState('arrivals');
 
   useEffect(() => {
@@ -260,7 +287,7 @@ export default function DashboardPage() {
         <div>
           <div className="dashboard-eyebrow">Operations summary</div>
           <h1>{timeGreeting()}, {firstName(user)}</h1>
-          <p>{financeView ? 'Cash balances, receivables, payables, approvals, and period-close status.' : 'Guest movements, folio balances, and daily cash-close status.'}</p>
+          <p>{ownerView ? 'Sales, costs, cash and profit.' : financeView ? 'Cash balances, receivables, payables, approvals, and period-close status.' : 'Guest movements, folio balances, and daily cash-close status.'}</p>
           {!!error && <div className="notice danger" style={{ marginTop: 12 }}>{error}</div>}
         </div>
         <div className="dashboard-actions">
@@ -274,7 +301,16 @@ export default function DashboardPage() {
 
       {!!summary && (
         <>
-          <section className="dashboard-metrics" aria-label="Today’s key indicators">
+          {ownerView && <OwnerOverview key={user?.id || user?.username} summary={summary} canViewCash={canAccess(user,'cashflow.view')} />}
+          {ownerView && canAccess(user,'cashflow.view') ? <details className="dashboard-secondary-details owner-cash-details"><summary>Cash, bills and collections</summary><section className="dashboard-metrics" aria-label="Today’s key indicators">
+            {primaryMetrics.filter(metric => !ownerView || canAccess(user,'cashflow.view')).map((metric) => (
+              <Link href={metric.href} className="dashboard-metric dashboard-metric--link" key={metric.label}>
+                <div className="dashboard-metric-label">{metric.label}</div>
+                <div className="dashboard-metric-value">{metric.value}</div>
+                <div className="dashboard-metric-note">{metric.note}</div>
+              </Link>
+            ))}
+          </section></details> : !ownerView && <section className="dashboard-metrics" aria-label="Today’s key indicators">
             {primaryMetrics.map((metric) => (
               <Link href={metric.href} className="dashboard-metric dashboard-metric--link" key={metric.label}>
                 <div className="dashboard-metric-label">{metric.label}</div>
@@ -282,7 +318,7 @@ export default function DashboardPage() {
                 <div className="dashboard-metric-note">{metric.note}</div>
               </Link>
             ))}
-          </section>
+          </section>}
 
           <section className="hotel-performance-section">
             <div className="dashboard-section-heading">
