@@ -333,6 +333,20 @@ LESSONS = [
 
 BY_ID = {row.id: row for row in LESSONS}
 assert len(BY_ID) == len(LESSONS)
+# New owner preview is not in the existing course or final exam; stable IDs and
+# version remain unchanged. Supervisor unlock + approved local video required.
+BREAKFAST_PREVIEW_ID = 'reception-breakfast-allowance-preview'
+BREAKFAST_PREVIEW = lesson(BREAKFAST_PREVIEW_ID,'H','Confirm breakfast for this morning',('front_desk',),'/bookings/{booking}',
+    'The guest checks out today. Yesterday had {prior_included} included meals; one was reserved. Check today’s booking and confirm {breakfast_count} included meals.',
+    'Each overnight morning has its own count. Check-in morning is not included. Checkout morning is included.',
+    'Yesterday’s one reserved meal is not today’s meal. Confirm only the included count shown on the booking.',
+    'Check the date and booking. Do not add guests automatically, mark meals served, or collect payment here.',
+    'Can yesterday’s unused breakfast roll into today? yes or no','no','Use the included count for this exact service date, not yesterday’s balance.',
+    steps=(enter('label:Confirmed included meals','Enter the confirmed number of included meals for this morning.','{breakfast_count}'),
+           click('label:I checked the booking and this exact service date.','Check the booking and the exact service date.'),
+           click('button:Confirm allowance','Confirm once. Check the result.','/breakfast/allowances/{booking}/{date}',method='PUT')),
+    sources=('backend/app/api/breakfast_entitlement.py','backend/app/services/breakfast_entitlement.py','frontend/components/BreakfastAllowanceCard.js','frontend/app/bookings/[id]/page.js'))
+BY_ID[BREAKFAST_PREVIEW_ID] = BREAKFAST_PREVIEW
 CAPSTONES = [
     {'id':'front-desk-shift','title':'Front Desk: one guest’s account','lessons':['create-receivable','collect-receivable','folio-charge','settle-folio']},
     {'id':'accounting-shift','title':'Accounting: receipts, obligations and review','lessons':['receipt-with-journal','pay-payable','transfer','read-trial-balance']},

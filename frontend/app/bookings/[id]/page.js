@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useConfirmAction } from '../../../components/ConfirmActionProvider';
 import { fetchBooking, fetchBreakfastLogs, reclassifyBookingFolioLines } from '../../../lib/api';
 import { useCurrentUser } from '../../../lib/useCurrentUser';
+import BreakfastAllowanceCard from '../../../components/BreakfastAllowanceCard';
 
 function money(value) {
   return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -173,20 +174,8 @@ export default function BookingDetailPage({ params }) {
         </section>
       </div>
 
-      <section className="section">
-        <div className="row wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-          <div>
-            <h2>Breakfast Status</h2>
-            <p className="muted">Breakfast service is recorded in POS. Accounting displays entitlement, service usage, excess charges, and the linked folio result.</p>
-          </div>
-          <button type="button" className="secondary">Open in POS</button>
-        </div>
-        <div className="card-grid booking-service-kpis" style={{ marginTop: 10 }}>
-          <div className="card"><div className="small muted">Included</div><div className="kpi compact-kpi">{booking.breakfast_included_count ?? booking.adults ?? '-'}</div></div>
-          <div className="card"><div className="small muted">Served</div><div className="kpi compact-kpi">{breakfastLogs.reduce((sum, item) => sum + Number(item.quantity || item.served_count || 0), 0)}</div></div>
-          <div className="card"><div className="small muted">Excess</div><div className="kpi compact-kpi">{breakfastLogs.reduce((sum, item) => sum + Number(item.excess_quantity || 0), 0)}</div></div>
-        </div>
-      </section>
+      <BreakfastAllowanceCard booking={booking} canEdit={can('bookings.edit')} />
+      {breakfastLogs.length>0 && <section className="section"><h2>Legacy breakfast logs</h2><p className="muted">Historical records only. Do not enter a POS order again here.</p><p>{breakfastLogs.reduce((sum,item)=>sum+Number(item.quantity||0),0)} meals logged historically.</p></section>}
 
       <section className="section">
         <h2>Operations Links</h2>

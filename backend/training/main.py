@@ -32,13 +32,28 @@ def create_training_app(root: Path, *, guard_network: bool = True):
     app.include_router(api_router, prefix="/api")
     SESSION_COOKIE_NAME = settings.auth_cookie_name
     from training.store import Store
-    from training.curriculum import BY_ID, LESSONS, VERSION, ROLES, ROLE_NAMES, CAPSTONES, MODULES
+    from training.curriculum import BY_ID, LESSONS, VERSION, ROLES, ROLE_NAMES, CAPSTONES, MODULES, BREAKFAST_PREVIEW_ID, BREAKFAST_PREVIEW
     from training.scenarios import IDS, engine_for, prepare, public_lesson, practical_question, inspection_endpoint, read_only_unchanged, recover_checkpoint, resolve_practice_route, verify, values
     from training.paths import BY_PATH, default_path, public_paths
 
     store = Store(root)
     from training.prelesson import Prelesson
     prelesson=Prelesson(root,BY_ID,store.connect)
+    # Training-only simulated connection uses no real key, URL or network.
+    # The business boundary denies every service route even with a learned key.
+    from app.api import breakfast_entitlement as breakfast_api
+    breakfast_api.configured_key=lambda: 'training-only-'+secrets.token_hex(32)
+    with store.connect() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS breakfast_preview_unlock (learner_id TEXT PRIMARY KEY,revision TEXT NOT NULL)')
+    def preview_allowed(learner):
+        if learner['role']!='front_desk':return False
+        revision=prelesson.videos().get(BREAKFAST_PREVIEW_ID,{}).get('revision')
+        if not revision:return False
+        with store.connect() as db:
+            row=db.execute('SELECT revision FROM breakfast_preview_unlock WHERE learner_id=?',(learner['id'],)).fetchone()
+        return bool(row and row[0]==revision)
+    def assigned(learner,lesson):
+        return bool(lesson and learner['role'] in lesson.roles and (preview_allowed(learner) if lesson.id==BREAKFAST_PREVIEW_ID else lesson.id in BY_PATH[learner['path_id']].lessons))
     app.title = "Hidden Oasis Accounting Training — isolated practice"
     cookie_name = "accounting_training_participant"
     manager_file = root / "manager-key"
@@ -85,7 +100,7 @@ def create_training_app(root: Path, *, guard_network: bool = True):
     app.dependency_overrides[get_db] = sandbox_db
 
     from training.boundary import install_boundary
-    install_boundary(app, store, root, identity)
+    install_boundary(app, store, root, identity, preview_allowed)
 
     router = APIRouter(prefix="/api/training", tags=["isolated-training"])
 
@@ -120,6 +135,8 @@ def create_training_app(root: Path, *, guard_network: bool = True):
             raise HTTPException(409, "Start a lesson first.")
         if attempt["curriculum_version"] != VERSION:
             raise HTTPException(409, "Training has been updated. Start a new attempt from your course.")
+        if attempt['lesson_id']==BREAKFAST_PREVIEW_ID and not preview_allowed(learner):
+            raise HTTPException(403,'This preview is locked. Ask your supervisor.')
         if request.headers.get("x-training-attempt") != attempt["id"]:
             raise HTTPException(409, "This practice changed in another tab. Return to Training to continue the current task.")
         if attempt["lesson_id"] not in BY_ID:
@@ -135,15 +152,23 @@ def create_training_app(root: Path, *, guard_network: bool = True):
         return JSONResponse(content={"filename":fixture["filename"],"content":fixture["content"]},headers={"Cache-Control":"no-store"})
 
     @router.get("/catalogue")
-    def catalogue():
-        return {"version": VERSION, "roles": ROLE_NAMES, "paths":public_paths(),
-            "lessons": [public_lesson(lesson,include_steps=False) for lesson in LESSONS], "capstones": CAPSTONES,
-            "environment": "isolated-training", "modules": MODULES,"videos":prelesson.videos()}
+    def catalogue(request: Request):
+        try:learner=identity(request);unlocked=preview_allowed(learner)
+        except HTTPException:learner=None;unlocked=False
+        paths=public_paths();lessons=list(LESSONS);videos=prelesson.videos()
+        if unlocked:
+            lessons.append(BREAKFAST_PREVIEW)
+            for path in paths:
+                if path['id']==learner['path_id']:path['lessons']=list(path['lessons'])+[BREAKFAST_PREVIEW_ID]
+        else:videos.pop(BREAKFAST_PREVIEW_ID,None)
+        return {"version": VERSION, "roles": ROLE_NAMES, "paths":paths,
+            "lessons": [public_lesson(lesson,include_steps=False) for lesson in lessons], "capstones": CAPSTONES,
+            "environment": "isolated-training", "modules": MODULES,"videos":videos,"breakfast_preview_unlocked":unlocked}
 
     def assigned_video(request,lesson_id):
         learner=identity(request)
         lesson=BY_ID.get(lesson_id)
-        if not lesson or learner["role"] not in lesson.roles or lesson_id not in BY_PATH[learner["path_id"]].lessons:
+        if not assigned(learner,lesson):
             raise HTTPException(403,"This lesson is outside your assignment.")
         return learner
 
@@ -221,7 +246,7 @@ def create_training_app(root: Path, *, guard_network: bool = True):
     def start(payload: Start, request: Request, response: Response):
         learner = identity(request)
         lesson = BY_ID.get(payload.lesson_id)
-        if not lesson or learner["role"] not in lesson.roles or lesson.id not in BY_PATH[learner["path_id"]].lessons:
+        if not assigned(learner,lesson):
             raise HTTPException(403, "This lesson is outside your selected training responsibilities.")
         prelesson.require(learner["id"],learner["role"],lesson.id)
         if payload.mode not in {"guided", "assisted", "independent"}:
@@ -356,6 +381,17 @@ def create_training_app(root: Path, *, guard_network: bool = True):
         supplied = request.headers.get("x-training-manager-key", "")
         if not supplied or not secrets.compare_digest(supplied, manager_key):
             raise HTTPException(403, "Trainer access is required to view other employees' progress.")
+
+    @router.post('/breakfast-preview/unlock')
+    def unlock_breakfast_preview(request: Request):
+        require_manager(request)
+        learner=identity(request)
+        if learner['role']!='front_desk':raise HTTPException(403,'This preview is only for Reception.')
+        revision=prelesson.videos().get(BREAKFAST_PREVIEW_ID,{}).get('revision')
+        if not revision:raise HTTPException(409,'Owner approval of the local video is required before this preview can open.')
+        with store.connect() as db:
+            db.execute('INSERT INTO breakfast_preview_unlock VALUES(?,?) ON CONFLICT(learner_id) DO UPDATE SET revision=excluded.revision',(learner['id'],revision))
+        return {'unlocked':True}
 
     @router.get("/management")
     def management(request: Request):

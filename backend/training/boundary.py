@@ -2,9 +2,9 @@
 import re
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
-from training.curriculum import BY_ID, VERSION
+from training.curriculum import BY_ID, VERSION, BREAKFAST_PREVIEW_ID
 
-def install_boundary(app, store, root, identity):
+def install_boundary(app, store, root, identity, preview_allowed=lambda learner:False):
     @app.middleware('http')
     async def boundary(request, call_next):
         route = request.url.path.rstrip('/') or '/'
@@ -31,12 +31,14 @@ def install_boundary(app, store, root, identity):
                     raise HTTPException(409, 'Start or continue your current lesson from Training.')
                 if request.headers.get('x-training-attempt') != attempt['id']:
                     raise HTTPException(409, 'This practice changed in another tab. Return to Training and continue the current task.')
+                if attempt['lesson_id']==BREAKFAST_PREVIEW_ID and not preview_allowed(learner):
+                    raise HTTPException(403,'This preview is locked. Ask your supervisor.')
                 request.state.training_attempt = attempt
             except HTTPException as exc:
                 return denied(exc.status_code, exc.detail)
             # These handlers can send external requests or manage identities/files;
             # they have no employee mutation path in this separate trainer.
-            if any(route.startswith(prefix) for prefix in ('/api/integration/', '/api/integrations/', '/api/integration-review/service-intake', '/api/integration-review/service-status', '/api/setup-imports', '/api/attachments', '/api/seed')):
+            if any(route.startswith(prefix) for prefix in ('/api/breakfast/service/', '/api/integration/', '/api/integrations/', '/api/integration-review/service-intake', '/api/integration-review/service-status', '/api/setup-imports', '/api/attachments', '/api/seed')):
                 return denied(403, 'External delivery, imports and live connections are disabled in training.')
             if method not in {'GET', 'HEAD'}:
                 if attempt['status']=='passed' and route != '/api/auth/logout':
