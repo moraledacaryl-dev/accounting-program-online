@@ -22,6 +22,7 @@ def test_schema_and_review_history_certification_is_distinct_from_financial_reso
         "recorded_review_journal_links": 0,
     }
     assert smoke.check_snapshot(result) is True
+    assert smoke.check_snapshot({**result, "schema_version": "0018_staff_password_change"}) is True
     # A successful review does NOT reduce the missing-journal population.
     assert result["missing_journal_links"] == 166
     assert result["reviewed_unlinked_transaction_count"] == 1

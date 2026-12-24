@@ -1,0 +1,201 @@
+[
+  {
+    "source_app": "inventory",
+    "source_event_id": "ebfb95d0-8695-41a8-8f85-f95a93e71400",
+    "source_entity_type": "expected_delivery_discrepancy_review",
+    "source_entity_id": "beba1c42-f7e2-488c-9cb9-4075ad4a2412",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0.0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "expected_delivery_discrepancy_review",
+      "target_id": "beba1c42-f7e2-488c-9cb9-4075ad4a2412"
+    },
+    "payload": {
+      "event_type": "procurement.expected_delivery.discrepancy_reviewed",
+      "aggregate_type": "expected_delivery_discrepancy_review",
+      "aggregate_id": "beba1c42-f7e2-488c-9cb9-4075ad4a2412",
+      "data": {
+        "delivery_id": "6b6d24ef-c50e-4a77-bbaf-866f41a7abe6",
+        "original_receipt_id": "9eb26dde-f889-4fce-9d66-98e418e3efa0",
+        "original_receipt_line_id": "19ed9205-cda3-4207-a152-d68fb05db7ca",
+        "review_id": "beba1c42-f7e2-488c-9cb9-4075ad4a2412",
+        "action": "refund_requested",
+        "quantity": "1",
+        "stock_document_id": null,
+        "refund_amount": null,
+        "refund_reference": null,
+        "evidence": "provider claim",
+        "payment_mode": "prepaid",
+        "original_payment_reference": "P1",
+        "currency": "PHP",
+        "reconciliation_status": "remedy_requested"
+      }
+    },
+    "idempotency_key": "expected-discrepancy:beba1c42-f7e2-488c-9cb9-4075ad4a2412",
+    "correlation_id": "beba1c42-f7e2-488c-9cb9-4075ad4a2412"
+  },
+  {
+    "source_app": "inventory",
+    "source_event_id": "4b2c455b-5021-4e6a-be29-60ab642b45bd",
+    "source_entity_type": "expected_delivery_discrepancy_review",
+    "source_entity_id": "1716773d-b8b1-4849-9d5a-6a3282541fe0",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0.0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "expected_delivery_discrepancy_review",
+      "target_id": "1716773d-b8b1-4849-9d5a-6a3282541fe0"
+    },
+    "payload": {
+      "event_type": "procurement.expected_delivery.discrepancy_reviewed",
+      "aggregate_type": "expected_delivery_discrepancy_review",
+      "aggregate_id": "1716773d-b8b1-4849-9d5a-6a3282541fe0",
+      "data": {
+        "delivery_id": "6b6d24ef-c50e-4a77-bbaf-866f41a7abe6",
+        "original_receipt_id": "9eb26dde-f889-4fce-9d66-98e418e3efa0",
+        "original_receipt_line_id": "19ed9205-cda3-4207-a152-d68fb05db7ca",
+        "review_id": "1716773d-b8b1-4849-9d5a-6a3282541fe0",
+        "action": "refund_reported",
+        "quantity": "1",
+        "stock_document_id": null,
+        "refund_amount": "25.00",
+        "refund_reference": "credit-actual",
+        "evidence": "provider claim",
+        "payment_mode": "prepaid",
+        "original_payment_reference": "P1",
+        "currency": "PHP",
+        "reconciliation_status": "pending_accounting_refund_review"
+      }
+    },
+    "idempotency_key": "expected-discrepancy:1716773d-b8b1-4849-9d5a-6a3282541fe0",
+    "correlation_id": "1716773d-b8b1-4849-9d5a-6a3282541fe0"
+  },
+  {
+    "source_app": "inventory",
+    "source_event_id": "9360b717-423a-49be-9de0-0cbaf95815ed",
+    "source_entity_type": "expected_delivery_discrepancy_review",
+    "source_entity_id": "1aaac4ed-126a-4b72-9095-22c5f12318e1",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0.0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "expected_delivery_discrepancy_review",
+      "target_id": "1aaac4ed-126a-4b72-9095-22c5f12318e1"
+    },
+    "payload": {
+      "event_type": "procurement.expected_delivery.discrepancy_reviewed",
+      "aggregate_type": "expected_delivery_discrepancy_review",
+      "aggregate_id": "1aaac4ed-126a-4b72-9095-22c5f12318e1",
+      "data": {
+        "delivery_id": "6b6d24ef-c50e-4a77-bbaf-866f41a7abe6",
+        "original_receipt_id": "9eb26dde-f889-4fce-9d66-98e418e3efa0",
+        "original_receipt_line_id": "19ed9205-cda3-4207-a152-d68fb05db7ca",
+        "review_id": "1aaac4ed-126a-4b72-9095-22c5f12318e1",
+        "action": "correct_accepted_down",
+        "quantity": "1",
+        "stock_document_id": "a4794408-1aa3-4082-992c-234c96921278",
+        "refund_amount": null,
+        "refund_reference": null,
+        "evidence": "provider claim",
+        "payment_mode": "prepaid",
+        "original_payment_reference": "P1",
+        "currency": "PHP",
+        "reconciliation_status": "stock_corrected"
+      }
+    },
+    "idempotency_key": "expected-discrepancy:1aaac4ed-126a-4b72-9095-22c5f12318e1",
+    "correlation_id": "1aaac4ed-126a-4b72-9095-22c5f12318e1"
+  },
+  {
+    "source_app": "inventory",
+    "source_event_id": "86945108-2274-450b-a03a-cccbab5c27cc",
+    "source_entity_type": "staff_purchase_stock_posting",
+    "source_entity_id": "062cb4fa-19da-492f-88fd-163c9d14d37f",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0.0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "staff_purchase_stock_posting",
+      "target_id": "062cb4fa-19da-492f-88fd-163c9d14d37f"
+    },
+    "payload": {
+      "event_type": "procurement.staff_purchase.stock_received",
+      "aggregate_type": "staff_purchase_stock_posting",
+      "aggregate_id": "062cb4fa-19da-492f-88fd-163c9d14d37f",
+      "data": {
+        "staff_purchase_stock_posting_id": "062cb4fa-19da-492f-88fd-163c9d14d37f",
+        "operations_purchase_id": 14,
+        "original_owner_review_event_id": "staff-supply-purchase:14:owner-approved",
+        "source_paid": true,
+        "source_amount": "75.00",
+        "stock_document_id": "f1c59cdf-3258-4b7b-8ea9-98a36d9f2fd6",
+        "currency": "PHP",
+        "reconciliation_status": "linked_stock_review_only",
+        "lines": [
+          {
+            "item_id": "94784211-f93e-42fc-843e-b8fcaee02873",
+            "accepted_quantity": "2",
+            "rejected_quantity": "1",
+            "unit_cost": "25"
+          }
+        ]
+      }
+    },
+    "idempotency_key": "staff-purchase-stock:062cb4fa-19da-492f-88fd-163c9d14d37f",
+    "correlation_id": "062cb4fa-19da-492f-88fd-163c9d14d37f"
+  },
+  {
+    "source_app": "inventory",
+    "source_event_id": "f788ada6-101e-402b-a9e7-8d78344cce2b",
+    "source_entity_type": "staff_purchase_stock_posting",
+    "source_entity_id": "a9a9aecb-f62f-4698-bd2c-59e17f7462aa",
+    "source_revision": 1,
+    "financial_effect": "reference_only",
+    "amount": 0.0,
+    "currency": "PHP",
+    "proposed_account_id": null,
+    "proposed_journal": null,
+    "proposed_links": {
+      "target_type": "staff_purchase_stock_posting",
+      "target_id": "a9a9aecb-f62f-4698-bd2c-59e17f7462aa"
+    },
+    "payload": {
+      "event_type": "procurement.staff_purchase.stock_received",
+      "aggregate_type": "staff_purchase_stock_posting",
+      "aggregate_id": "a9a9aecb-f62f-4698-bd2c-59e17f7462aa",
+      "data": {
+        "staff_purchase_stock_posting_id": "a9a9aecb-f62f-4698-bd2c-59e17f7462aa",
+        "operations_purchase_id": 15,
+        "original_owner_review_event_id": "staff-supply-purchase:15:owner-approved",
+        "source_paid": false,
+        "source_amount": "75.00",
+        "stock_document_id": "ffdf8fa3-9e57-44d7-a0b5-bae01fed200a",
+        "currency": "PHP",
+        "reconciliation_status": "linked_stock_review_only",
+        "lines": [
+          {
+            "item_id": "94784211-f93e-42fc-843e-b8fcaee02873",
+            "accepted_quantity": "2",
+            "rejected_quantity": "1",
+            "unit_cost": "25"
+          }
+        ]
+      }
+    },
+    "idempotency_key": "staff-purchase-stock:a9a9aecb-f62f-4698-bd2c-59e17f7462aa",
+    "correlation_id": "a9a9aecb-f62f-4698-bd2c-59e17f7462aa"
+  }
+]

@@ -26,21 +26,6 @@ const routeGroups = {
   integrations: ['/integrations/beds24', '/integrations/payroll', '/restaurant-ops', '/inventory-items', '/inventory-reconciliation', '/stock-movements', '/menu-items', '/menu-categories', '/recipes', '/staff-meals', '/setup-imports', '/employees', '/attendance', '/payroll-periods', '/payroll-periods/1', '/payroll'],
   administration: ['/room-types', '/rooms', '/room-setup', '/rate-plans', '/room-package-rules', '/booking-channels', '/channels', '/users', '/roles-permissions', '/master-data', '/taxonomy-admin', '/system-settings', '/staff-guide'],
 };
-// The standalone course has its own navigation. Its pages must stay inactive
-// in a production build and are covered separately from operational ownership.
-const standaloneTrainingRoutes = [
-  ['/training', 'Open Accounting Training'],
-  ['/training/assessments', 'Final checks are available in Accounting Training'],
-  ['/training/management', 'Trainer review is available only in Accounting Training.'],
-];
-for (const [route, message] of standaloneTrainingRoutes) test(`training route is inactive in production ${route}`, async ({page}) => {
-  await fixture(page);
-  await page.goto(route);
-  await expect(page.getByText(message,{exact:true})).toBeVisible();
-  await expect(page.locator('.training-enrol,[data-training-question]')).toHaveCount(0);
-  await expect(page.getByLabel('Trainer access code',{exact:true})).toHaveCount(0);
-  await expect(page.getByLabel('Your name',{exact:true})).toHaveCount(0);
-});
 for (const [group, routes] of Object.entries(routeGroups)) for (const route of routes) {
   test(`navigation ownership ${route}`, async ({ page }) => {
     await fixture(page);
@@ -56,7 +41,7 @@ test('inventory includes every static and dynamic page source', () => {
   const root = path.resolve(__dirname, '../../app');
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
   // Authentication screens intentionally have no sidebar and are audited separately.
-  const reviewed = [...Object.values(routeGroups).flat(), ...standaloneTrainingRoutes.map(([route])=>route), '/login', '/change-password'];
+  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password'];
   for (const route of sourceRoutes) {
     if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);
@@ -145,11 +130,20 @@ test('limited roles only receive accessible sidebar and child links', async ({ p
   await expect(sidebar.getByRole('link', { name: 'Users', exact: true })).toHaveAttribute('href', '/users');
   await expect(sidebar.getByRole('link', { name: 'Roles & Permissions', exact: true })).toHaveCount(0);
   await sidebar.getByRole('button', { name: 'Operations Integration', exact: true }).click();
-  await expect(sidebar.getByRole('link', { name: 'Payroll Integration', exact: true })).toHaveAttribute('href', '/payroll-periods');
-  await sidebar.getByRole('link', { name: 'Payroll Integration', exact: true }).click();
+  await expect(sidebar.getByRole('link', { name: 'Payroll History', exact: true })).toHaveAttribute('href', '/payroll-periods');
+  await expect(sidebar.locator('a[href="/integrations/payroll"]')).toHaveCount(0);
+  await sidebar.getByRole('link', { name: 'Payroll History', exact: true }).click();
   await expect(page.locator('.sidebar a[aria-current="page"]')).toHaveCount(1);
   await expect(page.locator('.section-navigation__links')).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Page location' })).toContainText('Payroll Period History');
+  const privateRequests = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/api/integrations/payroll/receipts')) privateRequests.push(request.url());
+  });
+  await page.goto('/integrations/payroll');
+  await expect(page).not.toHaveURL(/\/integrations\/payroll$/);
+  await expect(page.getByRole('heading', { name: 'Payroll Receipt History', exact: true })).toHaveCount(0);
+  expect(privateRequests).toEqual([]);
 });
 
 for (const width of [390, 768, 1440]) test(`navigation geometry and accessibility at ${width}`, async ({ page }) => {
