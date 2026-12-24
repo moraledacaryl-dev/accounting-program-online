@@ -10,13 +10,14 @@ export function trainingTargets(selector) {
   let scopes=[document];
   for (const segment of selector.split('>>')) {
     const part=segment.trim();
-    const match=part.match(/^(form|label|button|summary|row|toggle):(.+)$/);
+    const match=part.match(/^(form|label|button|summary|row|toggle|link):(.+)$/);
     if (!match) {
       scopes=scopes.flatMap(scope=>part==='dialog'?Array.from(scope.querySelectorAll('dialog[open],[role="dialog"]')):Array.from(scope.querySelectorAll(part)));
       continue;
     }
     const [,kind,content]=match;
     scopes=scopes.flatMap(scope=>{
+      if(kind==='link') return Array.from(scope.querySelectorAll('a[href]')).filter(link=>link.getAttribute('aria-label')===content||link.textContent.trim()===content||link.firstElementChild?.textContent.trim()===content);
       if(kind==='form') return Array.from(scope.querySelectorAll('form')).filter(form=>Array.from(form.querySelectorAll('button')).some(button=>button.textContent.trim()===content));
       if(kind==='row') return Array.from(scope.querySelectorAll('tr')).filter(row=>row.textContent.includes(content));
       if(kind==='toggle') return Array.from(scope.querySelectorAll('.toggle-field')).filter(row=>row.querySelector('.toggle-label')?.textContent.trim()===content).map(row=>row.querySelector('button'));

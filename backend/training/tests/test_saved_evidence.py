@@ -7,6 +7,10 @@ def perform(client,lesson,mode='guided',wrong=False):
     v=values(lesson,mode);id=lesson.id
     client.headers['idempotency-key']=v['reference']
     paid=v['amount']+1 if wrong else v['amount']
+    if id in {'prepaid-reference','staff-reimbursement-reference','staff-payable-reference'}:
+        key='original_payable_id' if id=='staff-payable-reference' else 'original_payment_id'
+        target=v['ap'] if key=='original_payable_id' else v['tx']
+        return client.post(f"/api/integration-review/{v['review']}/accept",json={key:target+1 if wrong else target})
     if id in {'receipt','receipt-with-journal','payment','refuse-overdraw','cashier-authority'}:
         return client.post('/api/cashflow/transactions',json={'direction':'out' if id in {'payment','refuse-overdraw','cashier-authority'} else 'in',
             'financial_account_id':v['cash'],'amount':v['excess_cash'] if id=='refuse-overdraw' else paid,
@@ -104,3 +108,15 @@ def test_a_security_error_is_not_mistaken_for_a_business_refusal(learner):
     assert perform(learner,lesson).status_code==403
     result=learner.post('/api/training/check',json={'answer':lesson.answer})
     assert not result.json()['passed']
+
+
+def test_private_staff_payroll_is_absent_from_cashier_inbox(learner):
+    lesson=BY_ID['cashier-private-review']
+    start(learner,lesson,role='cashier')
+    page=learner.get('/api/integration-review/page')
+    assert page.status_code==200,page.text
+    assert 'PRIVATE-PAYROLL-EXAMPLE' not in page.text
+    assert 'Private fictional payroll proof' not in page.text
+    assert learner.get('/api/integration-review/902').status_code==404
+    result=learner.post('/api/training/check',json={'answer':lesson.answer,'observation':'0'})
+    assert result.status_code==200 and result.json()['passed'],result.text

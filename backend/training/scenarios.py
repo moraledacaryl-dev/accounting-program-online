@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import uuid
 from types import SimpleNamespace
 
 from sqlalchemy import create_engine, text
@@ -20,7 +21,7 @@ from app.db.database import Base
 import app.models
 from app.models.entities import (
     AccountTransfer, Asset, AssetDepreciationLog, AssetDisposalLog, AssetMaintenanceLog,
-    BIRBookEntry, Booking, BookingFolio, BookingFolioLine, CashReconciliation,
+    BIRBookEntry, Booking, BookingFolio, BookingFolioLine, BreakfastAllowance, BreakfastReservation, BreakfastGuestSlot, CashReconciliation,
     ChartAccount, FinancialAccount, IntegrationReviewItem, JournalEntry, JournalLine,
     MoneyTransaction, Payable, PeriodLock, Receivable, Record, RecordSettlement, User,
 )
@@ -28,10 +29,11 @@ from app.schemas.cashflow import AccountTransferCreate, MoneyTransactionCreate
 from app.schemas.common import AssetDisposalCreate, JournalEntryCreate
 from app.services.cashflow_service import create_money_transaction, create_transfer, ensure_default_financial_accounts
 from app.services.permission_service import ensure_permissions_seed
-from training.curriculum import VERSION
+from training.curriculum import VERSION, BREAKFAST_PREVIEW_ID
 
 IDS = dict(actor=1, cash=101, bank=102, tx=201, transfer=201, ar=301, ap=401,
            folio=501, line=601, asset=701, journal=801, review=901)
+PRIVATE_REFERENCE_TASKS={'prepaid-reference','prepaid-unmatched','staff-reimbursement-reference','staff-payable-reference','cashier-private-review'}
 FIXTURE_ACTOR = SimpleNamespace(username='practice_fixture',role='owner')
 
 def engine_for(path: Path):
@@ -48,12 +50,13 @@ def engine_for(path: Path):
 def values(lesson, mode='guided'):
     amount={'guided':250,'assisted':375,'independent':480}[mode]
     today=business_today()
-    return {**IDS, 'amount':amount, 'due':800, 'excess':1200+amount,
+    return {**IDS, 'review':1 if lesson.id in PRIVATE_REFERENCE_TASKS else IDS['review'], 'amount':amount, 'prepaid_total':amount+50, 'due':800, 'excess':1200+amount,
         'cash_opening':5000, 'bank_opening':10000, 'excess_cash':7000+amount,
         'counted':5000-{'guided':20,'assisted':35,'independent':50}[mode],
         'counterparty':{'guided':'Practice Acacia Company','assisted':'Practice Narra Group','independent':'Practice Mahogany Events'}[mode],
         'reference':'TRN-'+lesson.id.upper()+'-'+mode.upper(), 'date':today,
-        'period':today[:7], 'remaining':10, 'excess_depreciation':30,
+        'period':today[:7], 'booking':551, 'prior_included':3, 'breakfast_count':{'guided':2,'assisted':3,'independent':1}[mode],
+        'previous_morning':(date.fromisoformat(today)-timedelta(days=1)).isoformat(), 'arrival':(date.fromisoformat(today)-timedelta(days=2)).isoformat(), 'remaining':10, 'excess_depreciation':30,
         'asset_name':'Practice equipment · '+mode, 'asset_cost':12000+amount, 'salvage':1200,
         'outstanding':800-amount}
 
@@ -69,9 +72,12 @@ def practical_question(lesson, mode):
         'read-settled-folio':('What is the settled practice folio balance?',0),
         'read-trial-balance':('What is the trial balance debit total in this practice?',data['amount']),
         'read-profit':('What is the posted practice revenue total?',data['amount']),
+        'owner-overview':('How many pesos of posted revenue does Business at a glance show?',data['amount']),
         'read-aging':('What is the outstanding amount on the approved practice credit Record?',data['outstanding']),
         'read-asset-history':('How much depreciation has already been recorded on the practice asset?',80),
         'read-inbox':('Has the practice proposal been accepted? yes or no','no'),
+        'prepaid-unmatched':('Can the unmatched original payment be linked? yes or no','no'),
+        'cashier-private-review':('How many private owner payment or payroll reviews are visible to cashier?',0),
         'read-bir':('How many source Record entries are in the generated practice book?',1),
     }
     prompt,answer=choices.get(lesson.id,('', ''))
@@ -82,8 +88,8 @@ def inspection_endpoint(lesson, db=None):
         'read-account-position':'/api/cashflow/summary', 'find-before-retry':'/api/cashflow/ledger',
         'read-close-control':'/api/cashflow/ledger', 'read-settled-folio':'/api/room-folios/501',
         'read-trial-balance':'/api/reports/financial-statements', 'read-profit':'/api/reports/financial-statements',
-        'read-aging':'/api/reports/ar-ap-aging', 'read-asset-history':'/api/asset-registry/depreciation-logs',
-        'read-inbox':'/api/integration-review/page', 'read-bir':'/api/bir/books',
+        'owner-overview':'/api/reports/financial-statements', 'read-aging':'/api/reports/ar-ap-aging', 'read-asset-history':'/api/asset-registry/depreciation-logs',
+        'read-inbox':'/api/integration-review/page', 'prepaid-unmatched':'/api/integration-review/page', 'cashier-private-review':'/api/integration-review/page', 'read-bir':'/api/bir/books',
     }.get(lesson.id)
 
 def public_lesson(lesson, mode='guided', *, include_steps=None):
@@ -99,12 +105,13 @@ def public_lesson(lesson, mode='guided', *, include_steps=None):
         curriculum_version=VERSION, practice_file_name=None)
     return result
 
-def _fingerprint(db):
+def _fingerprint(db, *, include_reviews=True):
     result={}
     for model in (FinancialAccount, MoneyTransaction, AccountTransfer, Receivable, Payable, Booking,
         BookingFolio, BookingFolioLine, CashReconciliation, Asset, AssetDepreciationLog,
         AssetDisposalLog, AssetMaintenanceLog, Record, RecordSettlement, JournalEntry, JournalLine,
         IntegrationReviewItem, BIRBookEntry, PeriodLock):
+        if model is IntegrationReviewItem and not include_reviews:continue
         result[model.__tablename__]=[
             {column.name:str(getattr(row,column.name)) for column in model.__table__.columns}
             for row in db.query(model).order_by(model.id).all()]
@@ -125,6 +132,54 @@ def _journal(db, data, *, draft=False):
                 JournalLine(journal_entry_id=row.id,account_code='4000',account_name='Practice Revenue',debit=0,credit=data['amount'])])
     db.commit()
     return row
+
+
+def _private_reference_fixture(db,lesson,data):
+    from app.schemas.integration_review import IntegrationReviewCreate
+    from app.services.integration_review_service import create_review_item
+    id=lesson.id
+    def uid(name):return str(uuid.uuid5(uuid.NAMESPACE_URL,'isolated-accounting:'+data['reference']+':'+name))
+    ref=data['reference']+'-ORIGINAL'
+    paid=id in {'prepaid-reference','staff-reimbursement-reference'}
+    if paid:
+        amt=data['prepaid_total'] if id=='prepaid-reference' else data['amount']
+        journal=JournalEntry(id=IDS['journal'],entry_date=data['date'],reference_no=ref,description='Fictional original payment',status='posted')
+        db.add(journal);db.flush()
+        db.add_all([JournalLine(journal_entry_id=journal.id,account_code='5000',account_name='Practice expense',debit=amt,credit=0),
+                    JournalLine(journal_entry_id=journal.id,account_code='1020',account_name='Practice Bank',debit=0,credit=amt)])
+        staff=id=='staff-reimbursement-reference'
+        db.add(MoneyTransaction(id=IDS['tx'],transaction_date=data['date'],financial_account_id=IDS['bank'],direction='out',amount=amt,
+                reference_no=ref,status='posted',journal_entry_id=journal.id,counterparty_name='Practice staff' if staff else 'Practice supplier',
+                category='Staff reimbursement' if staff else 'Inventory purchase',linked_record_type='staff_supply_purchase' if staff else None,
+                linked_record_id=1 if staff else None))
+        db.get(FinancialAccount,IDS['bank']).current_balance=10000-amt
+    if id=='staff-payable-reference':
+        db.add(Payable(id=IDS['ap'],source_type='staff_supply_purchase',source_id=1,supplier_name='Practice supplier',
+                       payable_type='supplier_bill',gross_amount=data['amount'],amount_paid=0,balance_due=data['amount'],
+                       status='open',bill_date=data['date'],posted_at=data['date']))
+    db.commit()
+    if id.startswith('staff-'):
+        staff_paid=id=='staff-reimbursement-reference'
+        status='pending_staff_reimbursement_review' if staff_paid else 'pending_supplier_outstanding_review'
+        type='staff_supply_purchase';entity='1'
+        event='procurement.staff_purchase.owner_reviewed';source='operations';source_event='staff-supply-purchase:1:owner-approved'
+        info={'staff_purchase_id':'1','submitted_by_operations_user_id':4,'submitted_by_name':'Practice staff',
+              'reviewed_by_owner_id':1,'reviewed_by_owner_name':'Practice Owner','reviewed_at':data['date']+'T08:00:00+08:00',
+              'paid':staff_paid,'actual_amount':str(data['amount']),'supplier_name':'Practice supplier','receipt_reference':data['reference']+'-INVOICE',
+              'item_description':'Fictional supply purchase','payment_reference':'PERSONAL-EXAMPLE' if staff_paid else None,
+              'owner_review_note':'Follow-up only','currency':'PHP','reconciliation_status':status}
+        links={'target_type':type,'target_id':entity}
+    else:
+        type='expected_delivery_receipt';entity=uid('receipt');source='inventory';source_event=uid('event')
+        event='procurement.expected_delivery.prepaid_received'
+        info={'delivery_id':uid('delivery'),'receipt_id':entity,'stock_document_id':uid('stock'),
+              'supplier_id':uid('supplier'),'payment_mode':'prepaid','payment_reference':ref,'payment_evidence':'Fictional supplier evidence',
+              'cod_amount_due':None,'currency':'PHP','reconciliation_status':'pending_original_payment_review',
+              'lines':[{'item_id':uid('item'),'accepted_quantity':'1','rejected_quantity':'0','unit_cost':str(data['amount'])}]}
+        links={'target_type':type,'target_id':entity,'accepted_value':str(data['amount'])}
+    item=create_review_item(db,IntegrationReviewCreate(source_app=source,source_event_id=source_event,source_entity_type=type,source_entity_id=entity,
+             financial_effect='reference_only',amount=0,currency='PHP',proposed_links=links,payload={'event_type':event,'data':info}))
+    assert item['id']==data['review']
 
 
 def prepare(path, lesson, role, mode):
@@ -162,7 +217,15 @@ def prepare(path, lesson, role, mode):
         if id=='read-close-control':
             db.add(CashReconciliation(financial_account_id=IDS['cash'],reconciliation_date=data['date'],shift_name='day',
                 opening_balance=5000,expected_closing=5000,actual_counted=5000,variance=0,status='closed',locked_at=data['date'],closed_at=data['date']))
-        if lesson.module=='H':
+        if id==BREAKFAST_PREVIEW_ID:
+            booking=Booking(id=data['booking'],guest_name='Fictional Preview Guest',room_name='Practice Room 04',status='checked_out' if mode=='independent' else 'checked_in',check_in=data['arrival'],check_out=data['date'],breakfast_included=3,gross_amount=1000,deposit_amount=1000)
+            db.add(booking);db.flush()
+            prior=BreakfastAllowance(booking_id=booking.id,service_date=data['previous_morning'],included_count=data['prior_included'],confirmed_by='practice_fixture')
+            db.add(prior);db.flush()
+            reservation=BreakfastReservation(id=str(uuid.uuid4()),allowance_id=prior.id,request_digest='0'*64,request_json='{}',actor_id=1)
+            db.add(reservation);db.flush()
+            db.add(BreakfastGuestSlot(allowance_id=prior.id,reservation_id=reservation.id,guest_slot=1,charge_kind='included'))
+        elif lesson.module=='H':
             booking=Booking(guest_name='Practice guest · '+mode,status='confirmed',check_in=data['date'],
                 check_out=(date.fromisoformat(data['date'])+timedelta(days=1)).isoformat(),gross_amount=1000,deposit_amount=1000)
             db.add(booking);db.flush()
@@ -180,7 +243,7 @@ def prepare(path, lesson, role, mode):
         if id=='refuse-repeat-disposal':
             from app.api.asset_registry import dispose_asset
             dispose_asset(IDS['asset'],AssetDisposalCreate(disposal_date=data['date'],proceeds_amount=data['amount'],auto_post_accounting=True),db=db,user=FIXTURE_ACTOR)
-        if id in {'post-reviewed-journal','reverse-journal','locked-period','read-trial-balance','read-profit'}:
+        if id in {'post-reviewed-journal','reverse-journal','locked-period','read-trial-balance','read-profit','owner-overview'}:
             journal=_journal(db,data,draft=id in {'post-reviewed-journal','locked-period'})
             # JournalLine FKs must retain the real source-generated ID.
             data['journal']=journal.id
@@ -196,6 +259,15 @@ def prepare(path, lesson, role, mode):
                 source_entity_type='cash_receipt',financial_effect='cash_in',amount=data['amount'],currency='PHP',
                 proposed_account_id=IDS['cash'],payload_json=json.dumps({'title':'Practice receipt proposal','reference_no':data['reference']}),
                 status='ready_for_review',idempotency_key=data['reference']))
+        if id in PRIVATE_REFERENCE_TASKS:
+            _private_reference_fixture(db,lesson,data)
+        if id=='cashier-private-review':
+            db.add(IntegrationReviewItem(id=902, source_app='staff', source_event_id=data['reference']+'-PRIVATE-PAYROLL',
+                source_revision=1, source_entity_type='Payroll Run', source_entity_id='DEMO-PAYROLL', financial_effect='cash_out',
+                amount=100, currency='PHP', proposed_account_id=IDS['cash'],
+                payload_json=json.dumps({'title':'Private fictional payroll proof','reference_no':'PRIVATE-PAYROLL-EXAMPLE'}),
+                status='ready_for_review', idempotency_key=data['reference']+'-PRIVATE-PAYROLL'))
+
         if id=='read-bir':
             row=Record(module_slug='rooms',module_name='Rooms',category='Training',bucket='Training',item='Practice book record',
                 name=data['reference'],document_ref=data['reference'],amount=data['amount'],direction='income',payment_method='cash',
@@ -204,7 +276,7 @@ def prepare(path, lesson, role, mode):
             from app.services.bir_service import generate_books
             generate_books(db,data['period'])
         db.commit()
-        engine_payload={**data,'fingerprint':_fingerprint(db)}
+        engine_payload={**data,'fingerprint':_fingerprint(db),'financial_fingerprint':_fingerprint(db,include_reviews=False)}
         db.execute(text('CREATE TABLE training_baseline (payload TEXT NOT NULL)'))
         db.execute(text('INSERT INTO training_baseline(payload) VALUES (:payload)'),{'payload':json.dumps(engine_payload)})
         db.commit()
@@ -247,6 +319,14 @@ def verify(db, lesson, mode, actions=()):
         event=any(row['path'].rstrip('/')==endpoint.rstrip('/') and row['method']==(refusal.outcome_method or 'POST')
             and row['status']==refusal.outcome_status and reasons[id] in row.get('detail','') for row in actions)
         result=event and read_only_unchanged(db)
+    elif id in {'prepaid-reference','staff-reimbursement-reference','staff-payable-reference'}:
+        row=db.get(IntegrationReviewItem,data['review'])
+        proof=json.loads(row.validation_json or '{}').get('delivery_reconciliation') or {} if row else {}
+        expected={'prepaid-reference':'linked_original_payment','staff-reimbursement-reference':'linked_staff_reimbursement','staff-payable-reference':'linked_staff_supplier_payable'}[id]
+        reference_matches=(proof.get('original_payable_id')==IDS['ap'] if id=='staff-payable-reference' else proof.get('original_transaction_id')==IDS['tx'])
+        result=bool(row and row.status=='accepted' and row.reviewed_by=='training_actor' and row.financial_effect=='reference_only' and eq(row.amount,0)
+                    and row.accepted_transaction_id is None and row.accepted_payable_id is None and proof.get('status')==expected and reference_matches
+                    and _fingerprint(db,include_reviews=False)==data['financial_fingerprint'])
     elif id in {'receipt','receipt-with-journal','payment'}:
         rows=db.query(MoneyTransaction).filter_by(reference_no=data['reference']).all()
         direction='out' if id=='payment' else 'in'
@@ -282,6 +362,15 @@ def verify(db, lesson, mode, actions=()):
     elif id=='count-cash':
         rows=db.query(CashReconciliation).filter_by(financial_account_id=IDS['cash'],reconciliation_date=data['date']).all()
         result=len(rows)==1 and eq(rows[0].actual_counted,data['counted']) and eq(rows[0].expected_closing,5000) and eq(rows[0].variance,data['counted']-5000) and rows[0].notes=='Practice recount shows a documented shortage.' and eq(cash.current_balance,5000)
+    elif id==BREAKFAST_PREVIEW_ID:
+        rows=db.query(BreakfastAllowance).filter_by(booking_id=data['booking']).all()
+        prior=next((r for r in rows if r.service_date==data['previous_morning']),None)
+        current=next((r for r in rows if r.service_date==data['date']),None)
+        result=bool(len(rows)==2 and prior and prior.included_count==data['prior_included'] and prior.confirmed_by=='practice_fixture'
+            and current and current.included_count==data['breakfast_count'] and current.confirmed_by=='training_actor'
+            and db.query(BreakfastGuestSlot).count()==1 and db.query(BreakfastGuestSlot).filter_by(allowance_id=prior.id,guest_slot=1,charge_kind='included').count()==1
+            and db.query(BreakfastReservation).count()==1 and db.query(BreakfastReservation).filter_by(allowance_id=prior.id).count()==1
+            and _fingerprint(db)==data['fingerprint'] and eq(cash.current_balance,5000) and eq(bank.current_balance,10000))
     elif id=='folio-charge':
         rows=db.query(BookingFolioLine).filter_by(folio_id=IDS['folio'],reference_no=data['reference']).all()
         result=len(rows)==1 and rows[0].line_type=='minibar' and eq(rows[0].amount,data['amount']) and rows[0].created_by=='training_actor' and eq(cash.current_balance,5000)

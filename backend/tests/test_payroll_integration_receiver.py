@@ -116,16 +116,18 @@ def test_cash_advance_and_13th_month_preview_are_review_only():
     assert db.query(IntegrationReceipt).count() == 2
 
 
-def test_receipt_can_be_approved_posted_or_rejected_by_review_action():
+def test_legacy_receipts_cannot_be_mutated_as_financial_posting():
     db = make_session()
-    approved = store_receipt(db, payroll_payload('approval-flow-1'), {'payroll.run.paid'})
-    approved_receipt = asyncio.run(approve_receipt(approved['receipt_id'], approved_by='owner', db=db))
-    assert approved_receipt['status'] == 'Ready to Post'
-    posted_receipt = asyncio.run(post_receipt(approved['receipt_id'], posted_by='owner', confirm=True, db=db))
-    assert posted_receipt['status'] == 'Posted'
-    assert posted_receipt['posted_by'] == 'owner'
-
-    rejected = store_receipt(db, payroll_payload('reject-flow-1'), {'payroll.run.paid'})
-    rejected_receipt = asyncio.run(reject_receipt(rejected['receipt_id'], reason='Wrong cutoff', rejected_by='owner', db=db))
-    assert rejected_receipt['status'] == 'Rejected'
-    assert rejected_receipt['error_message'] == 'Wrong cutoff'
+    stored = store_receipt(db, payroll_payload('legacy-flow-1'), {'payroll.run.paid'})
+    receipt = db.get(IntegrationReceipt, stored['receipt_id'])
+    before = (receipt.status, receipt.outcome, receipt.posted_by)
+    for action in (
+        lambda: approve_receipt(receipt.id, approved_by='owner', db=db),
+        lambda: post_receipt(receipt.id, posted_by='owner', confirm=True, db=db),
+        lambda: reject_receipt(receipt.id, reason='Wrong cutoff', rejected_by='owner', db=db),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(action())
+        assert exc.value.status_code == 410
+        db.refresh(receipt)
+        assert (receipt.status, receipt.outcome, receipt.posted_by) == before

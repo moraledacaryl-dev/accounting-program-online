@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -171,6 +172,8 @@ DEFAULT_SYSTEM_SETTINGS = {
         'default_check_in_time': '14:00',
         'default_check_out_time': '12:00',
         'default_booking_status': 'confirmed',
+        'additional_breakfast_price': '200.00',
+        'extra_bed_unit_fee': '300.00',
     },
     'payroll': {
         'default_period_name_pattern': 'Payroll {period_start} to {period_end}',
@@ -289,6 +292,26 @@ def _normalize_code_generation(settings: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+GUEST_CHARGE_KEYS = ('additional_breakfast_price', 'extra_bed_unit_fee')
+
+
+def validate_guest_charge_price(value: Any) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+        if not amount.is_finite() or not Decimal('0.00') <= amount <= Decimal('1000000.00'):
+            raise ValueError
+        if amount != amount.quantize(Decimal('0.01')):
+            raise ValueError
+        return amount.quantize(Decimal('0.01'))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError('Guest charge price must be between 0 and 1,000,000 with at most two decimal places.')
+
+
+def guest_charge_settings(db: Session) -> dict[str, Decimal]:
+    hospitality = load_system_settings(db)['hospitality']
+    return {key: validate_guest_charge_price(hospitality[key]) for key in GUEST_CHARGE_KEYS}
+
+
 def normalize_system_settings(settings: dict[str, Any]) -> dict[str, Any]:
     merged = _deep_merge(copy.deepcopy(DEFAULT_SYSTEM_SETTINGS), _as_dict(settings))
     merged['dashboard'] = _normalize_dashboard(merged.get('dashboard'))
@@ -298,6 +321,8 @@ def normalize_system_settings(settings: dict[str, Any]) -> dict[str, Any]:
     merged['financial_defaults'] = _as_dict(merged.get('financial_defaults'))
     merged['workflow'] = _as_dict(merged.get('workflow'))
     merged['hospitality'] = _as_dict(merged.get('hospitality'))
+    for key in GUEST_CHARGE_KEYS:
+        merged['hospitality'][key] = str(validate_guest_charge_price(merged['hospitality'].get(key, DEFAULT_SYSTEM_SETTINGS['hospitality'][key])))
     merged['payroll'] = _as_dict(merged.get('payroll'))
     merged['ui'] = _as_dict(merged.get('ui'))
 

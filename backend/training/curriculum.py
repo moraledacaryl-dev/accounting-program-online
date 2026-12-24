@@ -1,7 +1,7 @@
 """Source-backed Accounting lessons. Every pass also needs saved business evidence."""
 from training.lesson_types import Lesson, Step
 
-VERSION = '2026.11.28.2'
+VERSION = '2026.12.24.1'
 ROLE_NAMES = {'cashier':'Cashier', 'front_desk':'Front Desk', 'accounting_admin':'Accounting',
               'manager':'Manager', 'auditor':'Auditor', 'owner':'Owner'}
 ROLES = tuple(ROLE_NAMES)
@@ -222,6 +222,14 @@ LESSONS = [
         'A company invoice can be revenue while still unpaid; a loan receipt can add cash without being sales.',
         'Check the reporting period, posting status and account classification.',
         'Is every increase in cash automatically sales revenue? yes or no','no','Loans, capital and transfers have different meanings from revenue.',sources=('backend/app/services/financial_statement_calculations.py',),read=True),
+    lesson('owner-overview','J','Read the six business numbers',('owner',),'/dashboard',
+        'Open Business at a glance. Check this month’s posted revenue, gross margin, net result, cash and bank, prime cost and recorded waste.',
+        'Posted revenue is income in posted journals. Gross margin uses posted sales costs. Cash is not profit. Reports show Accounting records, not live stock, sales or Staff labor totals.',
+        'If sales costs are not posted, gross margin and net result stay blank. Prime cost stays blank until food and labor costs match. Recorded waste is only what has been recorded.',
+        'Read the source notes and tap a card for details. Never guess a missing amount.',
+        'Can gross margin be filled in when sales costs have not been posted? yes or no','no',
+        'Leave it blank and check the source records. Cash and bank is not net profit.',
+        steps=(click('link:Posted revenue','Tap Posted revenue to open the source statements.'),),sources=('frontend/app/dashboard/page.js','frontend/lib/ownerIndicators.js','backend/app/api/reports.py'),read=True),
     lesson('read-aging','J','Read the source and cutoff of an aging report',READ,'/reports',
         'A fictional approved on-account invoice has a dated partial settlement. Inspect the aging report.',
         'This report ages approved credit Records and their dated settlement evidence. It is not a substitute for every separate receivable table.',
@@ -272,9 +280,42 @@ LESSONS = [
     lesson('read-inbox','L','Separate a proposal from an accepted financial entry',('cashier',)+READ,'/review-inbox',
         'A fictional connected-team proposal is waiting in the Review Inbox. Read its source and financial effect.',
         'Received, awaiting review, accepted, delivered and posted describe different evidence.',
-        'A pending payroll payment proposal does not prove that the employee received money.',
-        'Check the original source, reference, date, amount, and actual account in Accounting before accepting. A BPI statement row is reconciliation evidence, not a new sale: do not enter it again in POS or import it twice in Accounting.',
+        'A pending POS payment proposal does not prove money was received. Only finance staff may review current payroll in Review Inbox.',
+        'Check the source, reference, date, amount and account before accepting. Use Review Inbox for current Staff payroll. Payroll Receipt History is old reference only; Posted there is not proof of a posted journal. A BPI statement is not a new sale.',
         'Does a pending proposal prove that money was paid? yes or no','no','Review the proposal in the authorized Accounting workflow. Confirm an existing record before importing or accepting again; a pending proposal or an amount match alone does not establish that payment was made.',sources=('backend/app/api/integration_review.py','backend/app/services/integration_review_service.py'),read=True),
+    lesson('prepaid-reference','L','Match an already-paid owner delivery',('accounting_admin','owner'),'/review-inbox',
+        'Inventory sent a fictional prepaid receipt with {amount} accepted value. The existing owner payment is {prepaid_total}; reconcile the original, not another cash expense.',
+        'A receipt proves received quantities. A reference-only review links a verified original payment without posting another transaction.',
+        'Check the exact reference, original posted outgoing payment, balanced journal, accepted value and remaining difference.',
+        'Verify and link the existing payment; keep any rejected quantity, remainder or refund for separate review.',
+        'Does this action create a second expense? yes or no','no','Link the original reference only; never enter a second payment.',
+        steps=(click('button:Review','Open the private expected-delivery review.'),click('label:I verified this is the original paid order and payment evidence.','Confirm the receipt and original proof agree.'),click('button:Link original payment','Link original payment once.','/integration-review/{review}/accept')),
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py')),
+    lesson('prepaid-unmatched','L','Keep missing original payment evidence pending',('accounting_admin','owner'),'/review-inbox',
+        'A fictional prepaid receipt has a supplier payment reference but there is no matching posted Accounting payment. Inspect its current review state.',
+        'An unmatched reference is not an expense or proof of payment. Find the original transaction.','The receipt remains ready for investigation.',
+        'Do not invent a payment, accept a liability or duplicate an expense.','Can you link a missing original payment? yes or no','no','Keep the review pending until genuine evidence is found.',
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py'),read=True),
+    lesson('staff-reimbursement-reference','L','Match an existing staff reimbursement without paying twice',('owner',),'/review-inbox',
+        'The owner approved a fictional staff-paid purchase for follow-up. An existing business reimbursement of {amount} is posted to the named staff member.',
+        'Staff personal payment proof is not business reimbursement authorization.','Compare the staff and Accounting recipient, exact receipt, original posted payment and amount.',
+        'Only link the existing verified reimbursement. An unmatched or partial reimbursement stays pending.',
+        'Does the follow-up approval authorize another reimbursement? yes or no','no','The source approval is for review; link the existing business payment only.',
+        steps=(click('button:Review','Open the private staff-paid purchase proposal.'),click('label:I verified this is the original business reimbursement to the named staff member.','Compare the named staff and Accounting recipient.'),click('button:Link existing reimbursement','Link the existing payment only.','/integration-review/{review}/accept')),
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py')),
+    lesson('staff-payable-reference','L','Link an existing supplier payable, not a duplicate bill',('owner',),'/review-inbox',
+        'The approved follow-up says the supplier is unpaid. An existing source-linked supplier payable of {amount} is already in Accounting.',
+        'Owner follow-up is not authorization for a new payable or settlement.','Confirm named supplier, existing bill, recorded paid amount and outstanding balance.',
+        'Reference the existing payable; no second liability or cash payment.',
+        'Does linking create another payable? yes or no','no','Use existing verified payable; missing evidence remains pending.',
+        steps=(click('button:Review','Open the private unpaid supplier proposal.'),click('label:I verified this is the original supplier invoice and existing payable.','Confirm the invoice and existing source-linked bill.'),click('button:Link existing payable','Link the original bill only.','/integration-review/{review}/accept')),
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py')),
+    lesson('cashier-private-review','L','Never expose owner-only receipt or reimbursement proof',('cashier',),'/review-inbox',
+        'Open the fictional cashier inbox. A private owner delivery receipt and Staff payroll proof exist, but neither is inside the cashier review scope.',
+        'Reception and cashier must not inspect supplier cost, payroll details or owner payment proof.','Only permitted review work should appear in your role.',
+        'If owner evidence is needed, ask the authorized reviewer; never use another person’s account.',
+        'May cashier inspect the owner payment evidence? yes or no','no','Keep private owner proof with authorized Accounting reviewers.',
+        sources=('backend/app/api/integration_review.py','backend/app/services/expected_delivery_reference.py'),read=True),
     lesson('read-bir','M','Read selected BIR entries and their source',READ,'/bir',
         'Review the fictional period’s selected source records and generated book entries.',
         'A book selection and generated output are not a tax filing confirmation.',
@@ -292,6 +333,20 @@ LESSONS = [
 
 BY_ID = {row.id: row for row in LESSONS}
 assert len(BY_ID) == len(LESSONS)
+# New owner preview is not in the existing course or final exam; stable IDs and
+# version remain unchanged. Supervisor unlock + approved local video required.
+BREAKFAST_PREVIEW_ID = 'reception-breakfast-allowance-preview'
+BREAKFAST_PREVIEW = lesson(BREAKFAST_PREVIEW_ID,'H','Confirm breakfast for this morning',('front_desk',),'/bookings/{booking}',
+    'The guest checks out today. Yesterday had {prior_included} included meals; one was reserved. Check today’s booking and confirm {breakfast_count} included meals.',
+    'Each overnight morning has its own count. Check-in morning is not included. Checkout morning is included.',
+    'Yesterday’s one reserved meal is not today’s meal. Confirm only the included count shown on the booking.',
+    'Check the date and booking. Do not add guests automatically, mark meals served, or collect payment here.',
+    'Can yesterday’s unused breakfast roll into today? yes or no','no','Use the included count for this exact service date, not yesterday’s balance.',
+    steps=(enter('label:Confirmed included meals','Enter the confirmed number of included meals for this morning.','{breakfast_count}'),
+           click('label:I checked the booking and this exact service date.','Check the booking and the exact service date.'),
+           click('button:Confirm allowance','Confirm once. Check the result.','/breakfast/allowances/{booking}/{date}',method='PUT')),
+    sources=('backend/app/api/breakfast_entitlement.py','backend/app/services/breakfast_entitlement.py','frontend/components/BreakfastAllowanceCard.js','frontend/app/bookings/[id]/page.js'))
+BY_ID[BREAKFAST_PREVIEW_ID] = BREAKFAST_PREVIEW
 CAPSTONES = [
     {'id':'front-desk-shift','title':'Front Desk: one guest’s account','lessons':['create-receivable','collect-receivable','folio-charge','settle-folio']},
     {'id':'accounting-shift','title':'Accounting: receipts, obligations and review','lessons':['receipt-with-journal','pay-payable','transfer','read-trial-balance']},

@@ -3,12 +3,14 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
+from sqlalchemy import select
 from app.db.database import get_db
 from app.models.entities import User
 from app.schemas.common import (
     UserCreate,
     UserUpdate,
     LoginPayload,
+    ChangePasswordPayload,
     TokenOut,
     IntegrationTokenPayload,
 )
@@ -19,8 +21,10 @@ from app.services.auth_service import (
     ensure_admin_user,
     ensure_integration_user,
     hash_password,
+    verify_password,
+    is_integration_username,
 )
-from app.api.deps import get_current_user, require_permissions
+from app.api.deps import get_password_session_user, require_permissions
 from app.core.settings import settings
 from app.services.auth_security_service import (
     LOGIN_MAX_FAILURES,
@@ -136,7 +140,7 @@ def login(payload: LoginPayload, request: Request, response: Response, db: Sessi
         raise HTTPException(status_code=401, detail='Incorrect username or password')
     clear_login_failures(db, failure_key)
     perms = get_user_effective_permissions(db, user.id)
-    token = create_access_token(user.username)
+    token = create_access_token(user.username, user.session_version)
     _set_session_cookie(response, token)
     csrf_token = _set_csrf_cookie(response)
     return {
@@ -149,7 +153,8 @@ def login(payload: LoginPayload, request: Request, response: Response, db: Sessi
             'full_name': user.full_name,
             'role': user.role,
             'roles': perms.get('roles', {}).get('roles', []),
-            'permissions': perms.get('permissions', []),
+            'permissions': [] if user.must_change_password else perms.get('permissions', []),
+            'must_change_password': user.must_change_password,
         },
     }
 
@@ -159,7 +164,7 @@ def logout(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_password_session_user),
 ):
     token = _request_access_token(request)
     if token:
@@ -174,12 +179,12 @@ def logout(
 
 
 @router.get('/csrf')
-def csrf(response: Response, user: User = Depends(get_current_user)):
+def csrf(response: Response, user: User = Depends(get_password_session_user)):
     return {'csrf_token': _set_csrf_cookie(response)}
 
 
 @router.get('/me')
-def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def me(user: User = Depends(get_password_session_user), db: Session = Depends(get_db)):
     perms = get_user_effective_permissions(db, user.id)
     return {
         'id': user.id,
@@ -188,8 +193,41 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         'role': user.role,
         'is_active': user.is_active,
         'roles': perms.get('roles', {}).get('roles', []),
-        'permissions': perms.get('permissions', []),
+        'permissions': [] if user.must_change_password else perms.get('permissions', []),
+        'must_change_password': user.must_change_password,
     }
+
+
+def _validate_password(password: str):
+    if len(password) < 12 or len(password.encode('utf-8')) > 72 or not password.strip():
+        raise HTTPException(status_code=422, detail='Use at least 12 characters (up to 72 UTF-8 bytes).')
+
+
+@router.post('/change-password')
+def change_password(payload: ChangePasswordPayload, request: Request, response: Response,
+                    db: Session = Depends(get_db), user: User = Depends(get_password_session_user)):
+    if is_integration_username(user.username):
+        raise HTTPException(status_code=403, detail='Service accounts cannot change passwords here.')
+    _validate_password(payload.new_password)
+    expected_version = user.session_version
+    user = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    if not user or not user.is_active or user.session_version != expected_version:
+        raise HTTPException(status_code=401, detail='Sign in again to continue.')
+    failure_key = _login_failure_key(request, user.username)
+    _assert_login_allowed(db, failure_key)
+    if not verify_password(payload.current_password, user.hashed_password):
+        record_login_failure(db, failure_key)
+        raise HTTPException(status_code=400, detail='Current password is incorrect.')
+    if verify_password(payload.new_password, user.hashed_password):
+        raise HTTPException(status_code=422, detail='Choose a password different from your temporary password.')
+    user.hashed_password = hash_password(payload.new_password)
+    user.must_change_password = False
+    user.session_version += 1
+    db.commit()
+    clear_login_failures(db, failure_key)
+    token = create_access_token(user.username, user.session_version)
+    _set_session_cookie(response, token)
+    return {'ok': True, 'access_token': token, 'token_type': 'bearer', 'csrf_token': _set_csrf_cookie(response)}
 
 
 @router.post('/integration/token', response_model=TokenOut)
@@ -200,8 +238,8 @@ def integration_token(payload: IntegrationTokenPayload, db: Session = Depends(ge
         raise HTTPException(status_code=503, detail='Integration secret is not configured for production')
     if payload.secret != settings.integration_secret:
         raise HTTPException(status_code=401, detail='Invalid integration secret')
-    ensure_integration_user(db)
-    return {'access_token': create_access_token(settings.integration_username)}
+    integration_user = ensure_integration_user(db)
+    return {'access_token': create_access_token(settings.integration_username, integration_user.session_version)}
 
 
 @router.get('/users')
@@ -216,6 +254,7 @@ def list_users(db: Session = Depends(get_db), user: User = Depends(require_permi
             'full_name': row.full_name,
             'role': row.role,
             'is_active': bool(row.is_active),
+            'must_change_password': row.must_change_password,
             'role_ids': roles.get('role_ids', []),
             'roles': roles.get('roles', []),
         })
@@ -226,7 +265,10 @@ def list_users(db: Session = Depends(get_db), user: User = Depends(require_permi
 def create_user(payload: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_permissions('users.manage'))):
     if db.query(User).filter(User.username == payload.username).first():
         raise HTTPException(status_code=400, detail='Username already exists')
-    obj = User(username=payload.username, full_name=payload.full_name, hashed_password=hash_password(payload.password), role=payload.role, is_active=payload.is_active)
+    if is_integration_username(payload.username):
+        raise HTTPException(status_code=403, detail='This username is reserved for system integrations.')
+    _validate_password(payload.password)
+    obj = User(username=payload.username, full_name=payload.full_name, hashed_password=hash_password(payload.password), role=payload.role, is_active=payload.is_active, must_change_password=True)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -239,6 +281,7 @@ def create_user(payload: UserCreate, db: Session = Depends(get_db), user: User =
         'full_name': obj.full_name,
         'role': obj.role,
         'is_active': bool(obj.is_active),
+        'must_change_password': obj.must_change_password,
         'role_ids': roles.get('role_ids', []),
         'roles': roles.get('roles', []),
     }
@@ -246,12 +289,18 @@ def create_user(payload: UserCreate, db: Session = Depends(get_db), user: User =
 
 @router.put('/users/{user_id}')
 def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db), user: User = Depends(require_permissions('users.manage'))):
-    obj = db.get(User, user_id)
+    obj = db.scalar(select(User).where(User.id == user_id).with_for_update())
     if not obj:
         raise HTTPException(status_code=404, detail='User not found')
     data = payload.model_dump(exclude_unset=True)
-    if data.get('password'):
-        obj.hashed_password = hash_password(data.pop('password'))
+    password = data.pop('password', None)
+    if password is not None:
+        if is_integration_username(obj.username):
+            raise HTTPException(status_code=403, detail='Service passwords are managed through integration settings.')
+        _validate_password(password)
+        obj.hashed_password = hash_password(password)
+        obj.must_change_password = True
+        obj.session_version += 1
     for k, v in data.items():
         if k == 'role_ids':
             continue
@@ -268,6 +317,7 @@ def update_user(user_id: int, payload: UserUpdate, db: Session = Depends(get_db)
         'full_name': obj.full_name,
         'role': obj.role,
         'is_active': bool(obj.is_active),
+        'must_change_password': obj.must_change_password,
         'role_ids': roles.get('role_ids', []),
         'roles': roles.get('roles', []),
     }

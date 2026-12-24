@@ -46,6 +46,9 @@ async function request(path, init = {}) {
   try { data = await res.json(); } catch { data = null; }
   if(TRAINING && res.headers.get('x-accounting-environment')!=='isolated-training')throw new Error('This server did not identify itself as isolated Accounting Training.');
   if(TRAINING && typeof window!=='undefined' && !path.startsWith('/training/'))window.dispatchEvent(new CustomEvent('accounting-training-action',{detail:{path,method:init.method||'GET',status:res.status}}));
+  if (res.status === 428 && data?.detail?.code === 'password_change_required' && typeof window !== 'undefined' && window.location.pathname !== '/change-password') {
+    window.location.replace('/change-password');
+  }
   if (res.status === 401 && !CSRF_EXEMPT_PATHS.has(path) && typeof window !== 'undefined') {
     window.dispatchEvent(new Event('accounting:session-expired'));
   }
@@ -468,3 +471,5 @@ export const fetchIntegrationReviewItem = (id) => request(`/integration-review/$
 export const acceptIntegrationReviewItem = (id, payload = {}) => request(`/integration-review/${id}/accept`, { method:'POST', body: JSON.stringify(payload) });
 export const rejectIntegrationReviewItem = (id, payload = {}) => request(`/integration-review/${id}/reject`, { method:'POST', body: JSON.stringify(payload) });
 export const retryIntegrationReviewItem = (id, payload = {}) => request(`/integration-review/${id}/retry`, { method:'POST', body: JSON.stringify(payload) });
+
+export const changePassword = (payload) => request('/auth/change-password', { method: 'POST', body: JSON.stringify(payload) });

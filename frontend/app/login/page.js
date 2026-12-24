@@ -33,7 +33,11 @@ export default function LoginPage() {
 
     setBusy(true);
     try {
-      await login({ username: username.trim(), password });
+      const session = await login({ username: username.trim(), password });
+      if (session?.user?.must_change_password) {
+        window.location.replace('/change-password');
+        return;
+      }
       const searchParams = new URLSearchParams(window.location.search);
       window.location.href = safeReturnPath(searchParams.get('next'));
     } catch (requestError) {

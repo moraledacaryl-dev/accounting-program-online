@@ -24,7 +24,7 @@ export const navigationChildren = {
     { href: '/setup-imports', label: 'Setup Imports' },
   ],
   '/integrations/payroll': [
-    { href: '/integrations/payroll', label: 'Payroll Review Queue' },
+    { href: '/integrations/payroll', label: 'Payroll Receipt History' },
     { href: '/employees', label: 'Employee History' },
     { href: '/attendance', label: 'Attendance History' },
     { href: '/payroll-periods', label: 'Payroll Period History' },

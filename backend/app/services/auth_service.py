@@ -26,10 +26,10 @@ def verify_password(password: str, hashed: str) -> bool:
     return pwd_context.verify(password, hashed)
 
 
-def create_access_token(subject: str) -> str:
+def create_access_token(subject: str, session_version: int = 0) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
     return jwt.encode(
-        {"sub": subject, "exp": expire, "jti": secrets.token_hex(16)},
+        {"sub": subject, "exp": expire, "jti": secrets.token_hex(16), "sv": session_version},
         settings.secret_key,
         algorithm=ALGORITHM,
     )

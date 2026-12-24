@@ -1,14 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
-  approvePayrollIntegrationReceipt,
   fetchPayrollIntegrationReceipt,
   fetchPayrollIntegrationReceipts,
-  postPayrollIntegrationReceipt,
-  rejectPayrollIntegrationReceipt,
 } from '../../../lib/api';
-import { useConfirmAction } from '../../../components/ConfirmActionProvider';
 
 const tabs = ['For Review', 'Ready to Post', 'Posted', 'Rejected', 'Errors', 'Already Applied'];
 
@@ -17,7 +14,6 @@ function money(value) {
 }
 
 export default function PayrollIntegrationReviewPage() {
-  const confirmAction = useConfirmAction();
   const [status, setStatus] = useState('For Review');
   const [rows, setRows] = useState([]);
   const [openPayloadId, setOpenPayloadId] = useState(null);
@@ -34,37 +30,6 @@ export default function PayrollIntegrationReviewPage() {
   }
 
   useEffect(() => { load(status); }, [status]);
-
-  async function act(kind, row) {
-    setError('');
-    try {
-      if (kind === 'approve') await approvePayrollIntegrationReceipt(row.id);
-      if (kind === 'post') {
-        const confirmed = await confirmAction({
-          title: 'Post this reviewed payroll import?',
-          description: 'Posting applies the reviewed payroll receipt to Accounting. Continue only after the journal preview and source payload have been checked.',
-          confirmLabel: 'Post payroll',
-          tone: 'normal',
-        });
-        if (!confirmed) return;
-        await postPayrollIntegrationReceipt(row.id);
-      }
-      if (kind === 'reject') {
-        const reason = await confirmAction({
-          title: 'Reject this payroll import?',
-          description: 'Enter the rejection reason so the source record has an actionable audit trail.',
-          confirmLabel: 'Reject import',
-          tone: 'danger',
-          reasonRequired: true,
-        });
-        if (!reason || reason === true) return;
-        await rejectPayrollIntegrationReceipt(row.id, reason);
-      }
-      await load();
-    } catch (err) {
-      setError(err.message || 'Action failed.');
-    }
-  }
 
   async function togglePayload(event, row) {
     const isOpen = event.currentTarget.open;
@@ -84,11 +49,12 @@ export default function PayrollIntegrationReviewPage() {
       <section className="section payroll-integration-header">
         <div className="payroll-integration-header__copy">
           <div className="eyebrow">Staff & Payroll intake</div>
-          <h1>Payroll Review Queue</h1>
-          <p className="muted">Review imported payroll events, verify the journal preview, then approve and post only the records that are ready for Accounting.</p>
+          <h1>Payroll Receipt History</h1>
+          <p className="muted">Old receipts are kept for reference. A receipt marked Posted is not proof of a posted journal. Use Review Inbox for current Staff & Payroll payments.</p>
         </div>
         <div className="payroll-integration-header__actions">
           <span className="badge">{rows.length} in {status.toLowerCase()}</span>
+          <Link href="/review-inbox" className="button-link">Open Review Inbox</Link>
           <button className="secondary" type="button" onClick={() => load()}>Refresh</button>
         </div>
       </section>
@@ -120,7 +86,7 @@ export default function PayrollIntegrationReviewPage() {
                 <th className="numeric">Amount</th>
                 <th>Status</th>
                 <th>Journal preview</th>
-                <th>Actions</th>
+                <th>Evidence</th>
               </tr>
             </thead>
             <tbody>
@@ -148,16 +114,12 @@ export default function PayrollIntegrationReviewPage() {
                       </details>
                     </td>
                     <td>
-                      <div className="toolbar tight payroll-row-actions">
-                        {row.status === 'For Review' ? <button className="small secondary" type="button" onClick={() => act('approve', row)}>Approve</button> : null}
-                        {['For Review', 'Ready to Post'].includes(row.status) ? <button className="small" type="button" onClick={() => act('post', row)}>Post</button> : null}
-                        {!['Posted', 'Rejected'].includes(row.status) ? <button className="small danger" type="button" onClick={() => act('reject', row)}>Reject</button> : null}
-                      </div>
+                      <span className="small muted">Reference only</span>
                     </td>
                   </tr>
                 );
               })}
-              {!rows.length ? <tr><td colSpan="7" className="empty">No receipts in this queue.</td></tr> : null}
+              {!rows.length ? <tr><td colSpan="7" className="empty">No historical receipts in this status.</td></tr> : null}
             </tbody>
           </table>
         </div>

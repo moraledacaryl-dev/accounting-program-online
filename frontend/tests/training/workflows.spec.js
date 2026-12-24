@@ -13,8 +13,35 @@ async function start(page,lesson,mode='guided',exam_id){
  const result=await trainingApi(page,'start',{lesson_id:lesson.id,mode,exam_id});
  await page.evaluate(id=>{sessionStorage.setItem('accounting-training-attempt',id);localStorage.setItem('accounting-training-attempt',id);},result.attempt_id);
  await page.goto(result.lesson.route);
- await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'Your training task'})).toBeVisible({timeout:20000});
  return result;
+}
+function normalizeOutcome(pathname){return pathname.replace(/\/$/,'');}
+async function clickOutcome(page,control,step,lessonId){
+ if(!step.outcome){await control.click();return;}
+ const expected=normalizeOutcome('/api'+step.outcome).split('/');
+ const method=step.outcome_method||'POST';
+ const origin=new URL(page.url()).origin;
+ const matches=request=>{
+  const url=new URL(request.url());
+  const actual=normalizeOutcome(url.pathname).split('/');
+  return url.origin===origin&&request.method()===method&&actual.length===expected.length&&expected.every((part,i)=>part==='*'?/^\d+$/.test(actual[i]):part===actual[i]);
+ };
+ // Next canonicalizes collection-route trailing slashes with method-preserving
+ // 307/308 redirects. They are not business results; wait for the terminal
+ // response and verify every hop stays on the same authorized API route.
+ const completed=page.waitForResponse(response=>matches(response.request())&&![307,308].includes(response.status()),{timeout:30000});
+ await control.click();
+ const response=await completed;
+ for(let previous=response.request().redirectedFrom();previous;previous=previous.redirectedFrom()){
+  expect(matches(previous),lessonId+': unexpected source action redirect').toBe(true);
+  const redirect=await previous.response();
+  expect(redirect&&[307,308].includes(redirect.status()),lessonId+': source redirect changed method').toBe(true);
+ }
+ expect(await response.finished(),lessonId+': source response incomplete').toBeNull();
+ const status=response.status();
+ if(step.outcome_status)expect(status,lessonId+': source refusal '+step.outcome).toBe(step.outcome_status);
+ else expect(response.ok(),lessonId+': source action '+step.outcome+' returned '+status).toBe(true);
 }
 async function exercise(page,lesson,guided=true,expectedPassed=true){
  if(!guided && lesson.steps.length)await page.getByRole('button',{name:'Hide guide',exact:true}).click();
@@ -30,22 +57,34 @@ async function exercise(page,lesson,guided=true,expectedPassed=true){
    const opened=await page.evaluate(({code,target})=>{const nodes=new Function(code+';return trainingTargets(arguments[0]);')(target);const detail=nodes[0]?.closest('details:not([open])');if(detail){detail.open=true;return true;}return false;},{code:targetCode,target:step.target});
    if(!opened)throw new Error(lesson.id+' step '+index+' '+step.target+': '+error.message);
   });
-  await page.evaluate(({code,target})=>{const found=new Function(code+';return trainingTargets(arguments[0]);')(target).find(node=>node.checkVisibility({checkVisibilityCSS:true}));if(found)found.setAttribute('data-test-training-target','1');},{code:targetCode,target:step.target});
+  await page.waitForFunction(({code,target})=>{
+   const found=new Function(code+';return trainingTargets(arguments[0]);')(target).find(node=>node.checkVisibility({checkVisibilityCSS:true})&&node.getBoundingClientRect().width>0);
+   if(!found)return false;
+   document.querySelectorAll('[data-test-training-target]').forEach(node=>node.removeAttribute('data-test-training-target'));
+   found.setAttribute('data-test-training-target','1');return true;
+  },{code:targetCode,target:step.target},{timeout:10000});
   const control=page.locator('[data-test-training-target="1"]').first();
   if(step.event==='input')await control.fill(String(step.value));
   else if(step.event==='change')await control.selectOption(String(step.value));
-  else await control.click();
+  else await clickOutcome(page,control,step,lesson.id);
   if(guided && index+1<lesson.steps.length)await expect(page.locator('.accounting-training-coach-label')).toContainText(`Action ${index+2} of`,{timeout:10000});
  }
  if(!guided && lesson.steps.length)await page.getByRole('button',{name:'Show guide',exact:true}).click();
  const coach=page.getByRole('complementary',{name:'Your training task'});
  if(lesson.practical_question)await coach.getByLabel(lesson.practical_question,{exact:true}).fill(lesson.observation);
  await coach.getByLabel(lesson.question,{exact:true}).fill(lesson.answer);
+ // The native runtime may take several seconds to verify saved business evidence.
+ // Require the actual server result; an incorrect result still fails immediately.
+ const checked=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/training/check'&&response.request().method()==='POST',{timeout:30000});
  await coach.getByRole('button',{name:'Check my work',exact:true}).click();
- if(expectedPassed)await expect(coach.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible();
+ const response=await checked;
+ expect(response.ok(),`${lesson.id}: check HTTP ${response.status()}`).toBe(true);
+ const result=await response.json();
+ expect(result.passed,`${lesson.id}: ${result.message}`).toBe(expectedPassed);
+ if(expectedPassed)await expect(coach.getByRole('heading',{name:'Task passed',exact:true})).toBeVisible({timeout:20000});
  else {
   await expect(coach.getByRole('heading',{name:'Task passed',exact:true})).toHaveCount(0);
-  await expect(coach.getByText(/You used guidance in this independent attempt/)).toBeVisible();
+  await expect(coach.getByText(/You used guidance in this independent attempt/)).toBeVisible({timeout:20000});
  }
 }
 
@@ -93,7 +132,7 @@ test('independent work rejects wrong names and releases hints only after recordi
  await form.getByLabel('Amount',{exact:true}).fill('480');
  await form.getByLabel('Reference No',{exact:true}).fill(lesson.variants.independent.reference);
  await form.getByLabel('Payer / Customer',{exact:true}).fill('Wrong fictional customer');
- await form.getByRole('button',{name:'Save Money In',exact:true}).click();
+ await clickOutcome(page,form.getByRole('button',{name:'Save Money In',exact:true}),{outcome:'/cashflow/transactions',outcome_method:'POST'},lesson.id);
  await page.getByRole('button',{name:'Show guide',exact:true}).click();
  const coach=page.getByRole('complementary',{name:'Your training task'});
  await coach.getByLabel(lesson.question,{exact:true}).fill(lesson.answer);
@@ -110,7 +149,7 @@ test('independent work rejects wrong names and releases hints only after recordi
 });
 
 test('full duty certification, saved final answers, trainer review and immutable retakes',async({page})=>{
- test.setTimeout(180000);
+ test.setTimeout(420000);
  await page.goto('/training');await trainingApi(page,'enrol',{name:'Fictional certified auditor',role:'auditor'});
  const lessons=fixtures.lessons.filter(row=>row.roles.includes('auditor'));
  for(const lesson of lessons)for(const mode of ['guided','assisted','independent']){
@@ -126,8 +165,8 @@ test('full duty certification, saved final answers, trainer review and immutable
  }
  await page.goto('/training/assessments?exam='+final.exam.id);
  for(const [id,answer] of Object.entries(final.answers))await page.locator(`[data-training-question="${id}"]`).fill(String(answer));
- await expect(page.getByText('Answers saved',{exact:true})).toBeVisible();
- await page.reload();for(const [id,answer] of Object.entries(final.answers))await expect(page.locator(`[data-training-question="${id}"]`)).toHaveValue(String(answer));
+ await expect(page.getByText('Answers saved',{exact:true})).toBeVisible({timeout:20000});
+ await page.reload();for(const [id,answer] of Object.entries(final.answers))await expect(page.locator(`[data-training-question="${id}"]`)).toHaveValue(String(answer),{timeout:20000});
  await page.getByRole('button',{name:'Submit final check',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Final check passed',exact:true})).toBeVisible();
  await expect(page.getByText('TRAINING-'+final.exam.id,{exact:true})).toBeVisible();

@@ -94,6 +94,10 @@ class LoginPayload(BaseModel):
     username: str
     password: str
 
+class ChangePasswordPayload(BaseModel):
+    current_password: str
+    new_password: str
+
 class IntegrationTokenPayload(BaseModel):
     secret: str
 

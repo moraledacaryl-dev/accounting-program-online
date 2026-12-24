@@ -16,6 +16,7 @@ from app.models.entities import (
     IntegrationReviewItem, JournalEntry, MoneyTransaction, Payable, Receivable,
 )
 from app.models.payable_adjustments import PayableAdjustment, SupplierCredit
+from app.services.expected_delivery_reference import PRIVATE_TYPES,is_delivery_row,preview_delivery
 
 CASH_EFFECTS = frozenset({'cash_in', 'cash_out', 'settlement'})
 REFERENCES = frozenset({'reference_only', 'folio_charge'})
@@ -77,9 +78,11 @@ def _journal_integrity(journal, *, expected_amount=None):
     return ('verified_record_link', '')
 
 
-def accepted_linkage_audit(db: Session, *, source_app: str | None = None, finding_limit: int = 40):
+def accepted_linkage_audit(db: Session, *, source_app: str | None = None, finding_limit: int = 40, include_private_deliveries=True):
     """No database mutations, retries, journal postings or producer API calls."""
     query = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.status == 'accepted')
+    if not include_private_deliveries:
+        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES), IntegrationReviewItem.source_app != 'staff')
     if source_app:
         query = query.filter(IntegrationReviewItem.source_app == source_app.strip().lower())
     rows = query.order_by(IntegrationReviewItem.id.desc()).all()
@@ -144,6 +147,11 @@ def accepted_linkage_audit(db: Session, *, source_app: str | None = None, findin
                     state, note = 'dangling_adjustment_evidence', 'A recorded adjustment or supplier credit cannot be found.'
         elif effect in REFERENCES:
             state, note = 'reference_only', 'No direct financial record is expected for this effect.'
+            if is_delivery_row(row):
+                review=preview_delivery(db,row)
+                if review.get('status') not in {'linked_original_payment','linked_cod_payment','linked_cod_receipt','linked_staff_reimbursement','linked_staff_supplier_payable'}:
+                    state, note = 'unexpected_record_status', 'Expected-delivery reference needs original payment reconciliation review.'
+
         else:
             state, note = 'unclassified_effect', 'Accepted effect has no recognized linkage verification rule.'
 
