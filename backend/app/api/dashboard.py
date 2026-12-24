@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.services.beds24_cancellation_service import ordinary_stay_condition
 
 from app.api.deps import require_permissions
+from app.api.integration_review import _private_delivery_access
 from app.core.business_clock import business_today
 from app.db.database import get_db
 from app.models.entities import (
@@ -575,7 +576,7 @@ def summary(db: Session = Depends(get_db), user=Depends(require_permissions('das
         'open_folios': len(open_folios),
         'guest_balance_due': round(guest_balance_due, 2),
         'pending_approvals': pending_approvals,
-        'pending_review': actionable_review_count(db),
+        'pending_review': actionable_review_count(db, include_private_deliveries=_private_delivery_access(db,user)),
         'cash_on_hand': _to_currency(cards.get('total_cash_on_hand')),
         'bank_balance': _to_currency(cards.get('total_bank_balance')),
         'receivables_due': _to_currency(cards.get('receivables_due')),

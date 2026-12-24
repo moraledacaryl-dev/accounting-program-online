@@ -30,11 +30,11 @@ const closeRoutes = { draft_records: '/approvals', unreconciled_cashflow_account
 const exceptionLabels = { draft_records: 'Draft or pending records', unreconciled_cashflow_accounts: 'Unreconciled cash and bank accounts', unposted_payroll_periods: 'Unposted payroll periods', ar_over_30_days: 'Receivables over 30 days', ap_over_30_days: 'Payables over 30 days', low_stock_items: 'Low stock items' };
 
 function currency(value) {
-  return Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  return value == null || value === '' ? '—' : Number(value).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 }
 
 function number(value) {
-  return Number(value || 0).toLocaleString();
+  return value == null || value === '' ? '—' : Number(value).toLocaleString();
 }
 
 function readinessTone(status) {
@@ -432,19 +432,20 @@ export default function ReportsPage() {
 
       <section className="section">
         <h2>Management KPIs</h2>
+        <p className="muted">Accounting records only. Check POS, Inventory and Staff for current operating totals.</p>
         <div className="report-kpi-grid">
           {[
             ['Income', report?.kpis?.income_total],
             ['Expenses', report?.kpis?.expense_total],
             ['Net Income', report?.kpis?.net_income],
-            ['Net Sales', report?.kpis?.sales_net_total],
-            ['Inventory', report?.kpis?.inventory_value],
+            ['Recorded net sales', report?.kpis?.sales_net_total],
+            ['Recorded inventory', report?.kpis?.inventory_value],
             ['Receivables', report?.kpis?.ar_outstanding],
             ['Payables', report?.kpis?.ap_outstanding],
           ].map(([label, value]) => (
             <div className="report-kpi" key={label}>
               <span className="report-kpi__label">{label}</span>
-              <strong className="report-kpi__value" title={`PHP ${currency(value)}`}>₱{currency(value)}</strong>
+              <strong className="report-kpi__value" title={`PHP ${currency(value)}`}>{value == null || value === '' ? '—' : '₱' + currency(value)}</strong>
             </div>
           ))}
         </div>
@@ -604,6 +605,7 @@ export default function ReportsPage() {
 
         <section className="section">
           <h2>Operational Supplement</h2>
+          <p className="muted">Accounting records only. Inventory is not a live stock count.</p>
           <div className="row wrap">
             <span className="badge">Cash Position {currency(statements?.operational_supplement?.cash_position?.total)}</span>
             <span className="badge">AR Balance {currency(statements?.operational_supplement?.receivables?.balance_due)}</span>
@@ -675,6 +677,7 @@ export default function ReportsPage() {
       <div className="grid">
         <section className="section">
           <h2>Restaurant & F&B</h2>
+          <p className="muted">Accounting records only. Check POS for current sales and Inventory for waste.</p>
           <div className="row wrap">
             <span className="badge">Staff Meals {number(report?.fnb?.staff_meals?.count)}</span>
             <span className="badge">Staff Meal Cost {currency(report?.fnb?.staff_meals?.cost_total)}</span>
@@ -709,6 +712,7 @@ export default function ReportsPage() {
 
         <section className="section">
           <h2>Inventory & Purchasing</h2>
+          <p className="muted">Accounting records only. Check Inventory for current stock, costs and purchasing.</p>
           <div className="row wrap">
             <span className="badge">Stock Items {number(report?.inventory?.stock_on_hand_count)}</span>
             <span className="badge">Valuation {currency(report?.inventory?.valuation)}</span>
@@ -726,7 +730,7 @@ export default function ReportsPage() {
                   <td>{number(row.reorder_level)} {row.unit || ''}</td>
                 </tr>
               ))}
-              {!report?.inventory?.low_stock_items?.length && <tr><td colSpan="3" className="muted">No low stock items.</td></tr>}
+              {!report?.inventory?.low_stock_items?.length && <tr><td colSpan="3" className="muted">No low-stock items in Accounting records.</td></tr>}
             </tbody>
           </table>
           <table className="table dense-table" style={{ marginTop: 10 }}>
@@ -749,6 +753,7 @@ export default function ReportsPage() {
       <div className="grid">
         <section className="section">
           <h2>Payroll & Labor</h2>
+          <p className="muted">Accounting records only. Check Staff & Payroll for current labor costs by department.</p>
           <div className="row wrap">
             <span className="badge">Attendance Rows {number(report?.payroll_labor?.attendance_summary?.rows)}</span>
             <span className="badge">Absent {number(report?.payroll_labor?.attendance_summary?.absent_count)}</span>
@@ -765,7 +770,7 @@ export default function ReportsPage() {
                   <td>{currency(row.net_pay)}</td>
                 </tr>
               ))}
-              {!report?.payroll_labor?.payroll_by_department?.length && <tr><td colSpan="3" className="muted">No payroll by department data in period.</td></tr>}
+              {!report?.payroll_labor?.payroll_by_department?.length && <tr><td colSpan="3" className="muted">No payroll by department data in Accounting records.</td></tr>}
             </tbody>
           </table>
         </section>

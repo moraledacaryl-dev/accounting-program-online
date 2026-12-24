@@ -49,7 +49,7 @@ export const PERMISSION_RULES = [
   { prefix: '/account-mapping', any: ['account_mapping.manage'] },
   { prefix: '/system-settings', any: ['system_settings.manage'] },
   { prefix: '/integrations/beds24', any: ['integrations.view'] },
-  { prefix: '/integrations/payroll', any: ['integrations.view', 'reports.view'] },
+  { prefix: '/integrations/payroll', any: ['integrations.manage'] },
   { prefix: '/records', any: ['bookings.view', 'restaurant.view', 'inventory.view', 'payroll_periods.view', 'cashflow.view'] },
 ];
 
