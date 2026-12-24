@@ -187,6 +187,14 @@ def order(
     db: Session = Depends(get_db),
     _user: User = Depends(require_pos_integration_user),
 ):
+    reservation_id=payload.get('breakfast_reservation_id')
+    if reservation_id:
+        from app.models.entities import BreakfastReservation
+        from app.services.breakfast_entitlement import order_identity
+        row=db.get(BreakfastReservation,str(reservation_id))
+        if (not row or payload.get('order_uuid')!=order_identity(str(reservation_id))
+            or (row.pos_order_uuid and row.pos_order_uuid!=payload.get('order_uuid'))):
+            raise HTTPException(409,'Breakfast order must match its original reserved guest slots.')
     total = sum(
         float(line.get('quantity') or 0) * float(line.get('unit_price') or 0) - float(line.get('discount_amount') or 0)
         for line in payload.get('lines') or []
