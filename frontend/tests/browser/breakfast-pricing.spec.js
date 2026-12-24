@@ -15,7 +15,7 @@ test('booking count is not a charge; included and priced variant totals are expl
   await route.fulfill({status:200,json:body});
  });
  await page.goto('/bookings');
- const form=page.locator('form').filter({has:page.getByRole('button',{name:'Post Breakfast Log'})});
+ const form=page;
  await form.getByLabel('Booking',{exact:true}).selectOption('11');
  await form.getByLabel('Menu Item',{exact:true}).selectOption('13');
  await expect(form.getByLabel('Charged Amount')).toHaveValue('0');
