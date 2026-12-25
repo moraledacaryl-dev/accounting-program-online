@@ -1573,3 +1573,18 @@ class BreakfastGuestSlot(Base):
     guest_slot: Mapped[int] = mapped_column(Integer, nullable=False)
     charge_kind: Mapped[str] = mapped_column(String(20), nullable=False)
     __table_args__ = (UniqueConstraint('allowance_id', 'guest_slot', name='uq_breakfast_guest_slot'),)
+
+class BreakfastPlanSlot(Base, TimestampMixin):
+    __tablename__ = 'breakfast_plan_slots'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    allowance_id: Mapped[int] = mapped_column(ForeignKey('breakfast_allowances.id'), nullable=False, index=True)
+    guest_slot: Mapped[int] = mapped_column(Integer, nullable=False)
+    catalog_item_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    meal_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    drink_choice: Mapped[str] = mapped_column(String(30), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(100), nullable=False)
+    reservation_id: Mapped[str | None] = mapped_column(ForeignKey('breakfast_reservations.id'), nullable=True)
+    __table_args__ = (UniqueConstraint('allowance_id','guest_slot',name='uq_breakfast_plan_slot'),)

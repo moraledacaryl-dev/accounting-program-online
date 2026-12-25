@@ -119,7 +119,7 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
     migrate('head')
     with sqlite3.connect(path) as c:
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0019_breakfast_entitlement'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0020_breakfast_preselection'
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots'))
 
 @pytest.mark.parametrize('legacy_date_kind',['timestamp','unknown'])
@@ -171,3 +171,44 @@ def test_daily_reset_excludes_arrival_and_allows_checkout_morning_after_checkout
     assert c.post('/breakfast/service/reserve',json=body(bid,day,[(1,'included','Checkout morning')]),headers=h).status_code==200
     assert db.query(BreakfastGuestSlot).count()==2
     assert c.put(path(bid,(now+timedelta(days=1)).isoformat()),json={'included_count':2,'confirmed':True}).status_code==400
+
+def test_night_before_plan_edit_cancel_reserve_and_no_financial_events(ctx,monkeypatch):
+    from app.services import breakfast_plans
+    from app.models.entities import BreakfastPlanSlot
+    db,actor,c,bid,day,h=ctx
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED','true')
+    monkeypatch.setattr(breakfast_plans,'catalog',lambda key: {'meals':[{'catalog_item_id':1,'name':'Pancakes'}],'drinks':breakfast_plans.DRINKS})
+    tomorrow=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    db.get(Booking,bid).check_out=tomorrow;db.commit()
+    endpoint=f'/breakfast/plans/{bid}/{tomorrow}'
+    assert c.put(path(bid,tomorrow),json={'included_count':2,'confirmed':True}).status_code==200
+    payload={'guest_slot':1,'expected_revision':0,'catalog_item_id':1,'drink_choice':'brewed_coffee','note':'No butter'}
+    saved=c.put(endpoint,json=payload);assert saved.status_code==200,saved.text
+    assert saved.json()['revision']==1
+    assert c.put(endpoint,json=payload).json()==saved.json()
+    assert c.put(endpoint,json={**payload,'drink_choice':'sikwate'}).status_code==409
+    assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'sikwate'}).json()['revision']==2
+    assert c.get('/breakfast/service/plans/'+tomorrow,headers=h).json()[0]['drink_choice']=='sikwate'
+    assert c.get('/breakfast/service/plans/'+tomorrow).status_code==401
+    actor.permissions={'bookings.view'}
+    assert c.put(endpoint,json=payload).status_code==403
+    actor.permissions={'bookings.view','bookings.edit'}
+    assert c.put(path(bid,tomorrow),json={'included_count':1,'confirmed':True}).status_code==409
+    assert c.put(endpoint,json={'guest_slot':1,'expected_revision':2,'cancel':True}).json()['status']=='cancelled'
+    assert c.get('/breakfast/service/plans/'+tomorrow,headers=h).json()==[]
+    assert all(db.query(model).count()==0 for model in (BreakfastReservation,BreakfastGuestSlot,MoneyTransaction,JournalEntry,BookingFolioLine,StockMovement,RoomBreakfastLog))
+    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==200
+    endpoint=f'/breakfast/plans/{bid}/{day}'
+    assert c.put(endpoint,json=payload).status_code==200
+    p=body(bid,day,[(1,'included','No butter')])
+    assert c.post('/breakfast/service/reserve',json=p,headers=h).status_code==400
+    p['choices'][0].update(drink_choice='brewed_coffee',plan_revision=2)
+    assert c.post('/breakfast/service/reserve',json=p,headers=h).status_code==409
+    p['choices'][0]['plan_revision']=1
+    result=c.post('/breakfast/service/reserve',json=p,headers=h)
+    assert result.status_code==200,result.text
+    assert c.post('/breakfast/service/reserve',json=p,headers=h).json()==result.json()
+    assert c.get(endpoint).json()['plans'][0]['status']=='reserved'
+    assert c.put(endpoint,json={**payload,'expected_revision':1,'cancel':True}).status_code==409
+    assert db.query(BreakfastPlanSlot).count()==2 and db.query(BreakfastGuestSlot).count()==1
+    assert all(db.query(model).count()==0 for model in (MoneyTransaction,JournalEntry,BookingFolioLine,StockMovement,RoomBreakfastLog))

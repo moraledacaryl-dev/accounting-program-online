@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
 import {request} from '../lib/api';
+import BreakfastPlanCard from './BreakfastPlanCard';
 import {businessDateISO} from '../lib/businessDate';
 
 export default function BreakfastAllowanceCard({booking,canEdit}) {
@@ -31,6 +32,7 @@ export default function BreakfastAllowanceCard({booking,canEdit}) {
     <div><h2>Breakfast allowance</h2><p className="muted">Confirm included meals for each morning after check-in through checkout. Do not count every person automatically.</p></div>
     {info?.configured&&<a className="button-link secondary-link" href={(process.env.NEXT_PUBLIC_POS_APP_URL || 'https://pos.hiddenoasis.app')+'/breakfast'}>Open POS Breakfast</a>}
    </div>
+   <div className="row wrap"><button className="secondary" type="button" onClick={()=>setDay(businessDateISO())}>Today</button><button className="secondary" type="button" onClick={()=>setDay(new Date(Date.parse(businessDateISO()+'T00:00:00Z')+86400000).toISOString().slice(0,10))}>Tomorrow</button></div>
    <div className="form-grid"><label>Service date<input type="date" value={day} min={firstMorning} max={end} onChange={e=>setDay(e.target.value)}/></label><div><span className="small muted">Booking included count</span><strong style={{display:'block',fontSize:22}}>{bookingCount}</strong></div></div>
    {error&&<p className="error-text" role="alert">{error}</p>}
    {info&&!info.configured&&<p className="muted" role="status">Breakfast connection is not active. Keep using the existing process until it is approved.</p>}
@@ -44,6 +46,7 @@ export default function BreakfastAllowanceCard({booking,canEdit}) {
     <label style={{display:'flex',flexDirection:'row',alignItems:'center',gap:8}}><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I checked the booking and this exact service date.</label>
     <button type="button" disabled={busy||!confirmed||count===''||!Number.isInteger(Number(count))||Number(count)<0||Number(count)>bookingCount} onClick={save}>{busy?'Confirming…':'Confirm allowance'}</button>
    </div>}
+   {info?.planning_enabled&&info?.confirmed&&<BreakfastPlanCard bookingId={booking.id} day={day} allowance={info} canEdit={canEdit&&inStay}/>}
    {!inStay&&<p className="small muted">Choose an eligible morning after check-in through checkout.</p>}
    <p className="small muted">Additional breakfast: {info?.additional_price!=null?Number(info.additional_price).toLocaleString('en-PH',{style:'currency',currency:'PHP'}):'current owner-set price'} per guest, plus separately priced add-ons. Reserved meals are not marked served or paid here. If you already logged these meals in the old breakfast screen, ask Accounting before confirming.</p>
  </section>;

@@ -11,6 +11,7 @@ from app.services.system_settings_service import guest_charge_settings
 
 class EntitlementConflict(ValueError): pass
 class BreakfastQuoteChanged(ValueError): pass
+class BreakfastPlanChanged(ValueError): pass
 QUOTE_CHANGED = 'Breakfast price changed. Refresh and review before sending. No reservation was created.'
 LEGACY_ADDITIONAL_PRICE = Decimal('200.00')
 class StrictModel(BaseModel):
@@ -26,6 +27,8 @@ class Choice(StrictModel):
     catalog_item_id: StrictInt = Field(gt=0)
     note: str = Field(default='',max_length=500)
     modifiers: list[dict] = Field(default_factory=list,max_length=30)
+    drink_choice: Literal['brewed_coffee','sikwate'] | None = None
+    plan_revision: StrictInt | None = Field(default=None,ge=1)
 
 class Extra(StrictModel):
     catalog_item_id: StrictInt = Field(gt=0)
@@ -116,6 +119,9 @@ def confirm(db,booking_id,service_date,payload,user):
         if a.included_count==payload.included_count:return state(db,a)
         if db.query(BreakfastReservation).filter_by(allowance_id=a.id).first():
             raise EntitlementConflict('Breakfast slots are already reserved. Reconcile existing orders; do not change the confirmed allowance.')
+        from app.services.breakfast_plans import plan_rows
+        if any(p.status=='planned' for p in plan_rows(db,a)):
+            raise EntitlementConflict('Cancel existing breakfast plans before changing the confirmed count.')
         a.included_count=payload.included_count;a.confirmed_by=user
     else:
         a=BreakfastAllowance(booking_id=booking_id,service_date=service_date.isoformat(),included_count=payload.included_count,confirmed_by=user)
@@ -137,12 +143,19 @@ def reservation_view(db,row):
 def request_hash(data):
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
+def request_data(payload,legacy=False):
+    data=payload.model_dump(mode='json',exclude={'expected_additional_price'} if legacy else None)
+    for choice in data['choices']:
+        for key in ('drink_choice','plan_revision'):
+            if choice.get(key) is None:choice.pop(key,None)
+    return data
+
 def same_request(row,payload,digest):
     if row.request_digest==digest:return True
     stored=json.loads(row.request_json)
     # A legacy reservation predates the expected-quote field. Only its original fixed price may replay.
     if 'additional_price_snapshot' in stored or payload.expected_additional_price not in (None,LEGACY_ADDITIONAL_PRICE):return False
-    legacy=payload.model_dump(mode='json',exclude={'expected_additional_price'})
+    legacy=request_data(payload,legacy=True)
     return row.request_digest==request_hash(legacy)
 
 def replay_view(db,row,payload,digest):
@@ -152,7 +165,7 @@ def replay_view(db,row,payload,digest):
     return reservation_view(db,row)
 
 def reserve(db,payload):
-    data=payload.model_dump(mode='json');digest=request_hash(data)
+    data=request_data(payload);digest=request_hash(data)
     # Identity is immutable, including actor, choices and notes.
     old=db.get(BreakfastReservation,payload.client_request_id)
     if old:
@@ -172,6 +185,15 @@ def reserve(db,payload):
     for c in payload.choices:
         expected='included' if c.guest_slot<=a.included_count else 'additional'
         if c.charge_kind!=expected:raise ValueError('Guest slot does not match the confirmed included/additional count.')
+    from app.services.breakfast_plans import enabled,plan_rows
+    plans={p.guest_slot:p for p in plan_rows(db,a) if p.status=='planned'}
+    for c in payload.choices:
+        p=plans.get(c.guest_slot)
+        if enabled():
+            if not c.drink_choice:raise ValueError('Choose one included drink for every guest.')
+            if p and (p.reservation_id or p.revision!=c.plan_revision):raise BreakfastPlanChanged('Breakfast plan changed. Refresh before sending. No reservation was created.')
+            if not p and c.plan_revision:raise BreakfastPlanChanged('Breakfast plan changed. Refresh before sending. No reservation was created.')
+        elif c.drink_choice or c.plan_revision or p:raise EntitlementConflict('Breakfast planning is not active.')
     snapshot=additional_price(db)
     if any(c.charge_kind=='additional' for c in payload.choices) and payload.expected_additional_price!=snapshot:
         raise BreakfastQuoteChanged(QUOTE_CHANGED)
@@ -181,6 +203,8 @@ def reserve(db,payload):
     try:
         db.add(row);db.flush()
         db.add_all(BreakfastGuestSlot(allowance_id=a.id,reservation_id=row.id,guest_slot=c.guest_slot,charge_kind=c.charge_kind) for c in payload.choices)
+        for c in payload.choices:
+            if c.guest_slot in plans:plans[c.guest_slot].reservation_id=row.id
         db.commit()
     except IntegrityError:
         db.rollback();old=db.get(BreakfastReservation,payload.client_request_id)

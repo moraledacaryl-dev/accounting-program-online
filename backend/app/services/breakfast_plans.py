@@ -1,0 +1,90 @@
+"""Date-specific plans are preparation information, never a redemption or financial event."""
+import os
+from datetime import date, timedelta
+from urllib.parse import urlsplit
+from typing import Literal
+import httpx
+from pydantic import Field, StrictInt
+from app.models.entities import BreakfastPlanSlot, BreakfastGuestSlot, BreakfastReservation, BreakfastAllowance, Booking
+from app.core.business_clock import business_today
+from app.services.breakfast_entitlement import StrictModel, EntitlementConflict, locked_booking, allowance_for, eligible_booking, legacy_breakfast_evidence
+
+Drink = Literal['brewed_coffee','sikwate']
+DRINKS = {'brewed_coffee':'Brewed coffee','sikwate':'Sikwate'}
+
+def enabled():
+    return os.getenv('ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED','').lower() == 'true'
+
+def planning_day(day):
+    today = date.fromisoformat(business_today())
+    return today <= day <= today + timedelta(days=1)
+
+class Plan(StrictModel):
+    guest_slot: StrictInt = Field(ge=1,le=100)
+    expected_revision: StrictInt = Field(ge=0)
+    catalog_item_id: StrictInt | None = Field(default=None,gt=0)
+    drink_choice: Drink | None = None
+    note: str = Field(default='',max_length=500)
+    cancel: bool = False
+
+def catalog(key):
+    url = os.getenv('ACCOUNTING_BREAKFAST_POS_CATALOG_URL','').strip().rstrip('/')
+    try:
+        u=urlsplit(url)
+        if u.scheme!='http' or u.hostname not in {'127.0.0.1','localhost','::1'} or not u.port or u.username or u.password or u.path or u.query or u.fragment:raise ValueError
+        with httpx.Client(timeout=8,trust_env=False,follow_redirects=False) as client:
+            response=client.get(url+'/api/breakfast/service/planning-catalog',headers={'X-Breakfast-Service-Key':key})
+            response.raise_for_status()
+        return response.json()
+    except (ValueError,httpx.HTTPError):raise ValueError('Breakfast menu is unavailable. No plan was changed.') from None
+
+def plan_rows(db,a):
+    return db.query(BreakfastPlanSlot).filter_by(allowance_id=a.id).order_by(BreakfastPlanSlot.guest_slot).all()
+
+def view(db,p,day):
+    reservation=db.get(BreakfastReservation,p.reservation_id) if p.reservation_id else None
+    status=('ticketed' if reservation.pos_order_uuid else 'reserved') if reservation else ('expired' if p.status=='planned' and day<date.fromisoformat(business_today()) else p.status)
+    return {'id':p.id,'guest_slot':p.guest_slot,'catalog_item_id':p.catalog_item_id,'meal_name':p.meal_name,'drink_choice':p.drink_choice,'note':p.note,'revision':p.revision,'status':status}
+
+def read(db,booking_id,day):
+    a=allowance_for(db,booking_id,day)
+    return [view(db,p,day) for p in plan_rows(db,a)] if a else []
+
+def save(db,booking_id,day,payload,user,menu):
+    if not enabled() or not planning_day(day):raise ValueError('Choose today or tomorrow for breakfast planning.')
+    b=locked_booking(db,booking_id,day)
+    a=allowance_for(db,booking_id,day)
+    if not a or a.included_count>int(b.breakfast_included or 0) or legacy_breakfast_evidence(db,b.id,day):
+        raise EntitlementConflict('Confirm and reconcile this morning allowance first.')
+    if db.query(BreakfastGuestSlot).filter_by(allowance_id=a.id,guest_slot=payload.guest_slot).first():
+        raise EntitlementConflict('This guest already has an order.')
+    row=db.query(BreakfastPlanSlot).filter_by(allowance_id=a.id,guest_slot=payload.guest_slot).with_for_update().first()
+    if row and row.reservation_id:raise EntitlementConflict('This guest already has an order.')
+    if payload.cancel:
+        if not row:raise ValueError('No plan to cancel.')
+        same=row.status=='cancelled'
+    else:
+        item=next((i for i in menu.get('meals',[]) if i['catalog_item_id']==payload.catalog_item_id),None)
+        if not item or payload.drink_choice not in DRINKS:raise ValueError('Select an available meal and one included drink.')
+        same=row and row.status=='planned' and (row.catalog_item_id,row.drink_choice,row.note)==(payload.catalog_item_id,payload.drink_choice,payload.note)
+    if same:return view(db,row,day)
+    if payload.expected_revision!=(row.revision if row else 0):raise EntitlementConflict('Plan changed. Refresh before editing.')
+    if not row:
+        row=BreakfastPlanSlot(allowance_id=a.id,guest_slot=payload.guest_slot,revision=0)
+        db.add(row)
+    if payload.cancel:row.status='cancelled'
+    else:
+        row.catalog_item_id=payload.catalog_item_id
+        row.meal_name=item['name']
+        row.drink_choice=payload.drink_choice
+        row.note=payload.note
+        row.status='planned'
+    row.revision+=1
+    row.updated_by=user
+    db.commit()
+    return view(db,row,day)
+
+def prep(db,day):
+    if not enabled() or not planning_day(day):raise ValueError('Choose today or tomorrow.')
+    rows=db.query(BreakfastPlanSlot,BreakfastAllowance,Booking).join(BreakfastAllowance,BreakfastPlanSlot.allowance_id==BreakfastAllowance.id).join(Booking,BreakfastAllowance.booking_id==Booking.id).filter(BreakfastAllowance.service_date==day.isoformat(),BreakfastPlanSlot.status=='planned',BreakfastPlanSlot.reservation_id.is_(None)).all()
+    return [view(db,p,day) for p,a,b in rows if eligible_booking(b,day) and a.included_count<=int(b.breakfast_included or 0) and not legacy_breakfast_evidence(db,b.id,day)]
