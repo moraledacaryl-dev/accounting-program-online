@@ -1,9 +1,10 @@
 """Date-specific plans are preparation information, never a redemption or financial event."""
 import os
+import json
+import http.client
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 from typing import Literal
-import httpx
 from pydantic import Field, StrictInt
 from app.models.entities import BreakfastPlanSlot, BreakfastGuestSlot, BreakfastReservation, BreakfastAllowance, Booking
 from app.core.business_clock import business_today
@@ -32,11 +33,21 @@ def catalog(key):
     try:
         u=urlsplit(url)
         if u.scheme!='http' or u.hostname not in {'127.0.0.1','localhost','::1'} or not u.port or u.username or u.password or u.path or u.query or u.fragment:raise ValueError
-        with httpx.Client(timeout=8,trust_env=False,follow_redirects=False) as client:
-            response=client.get(url+'/api/breakfast/service/planning-catalog',headers={'X-Breakfast-Service-Key':key})
-            response.raise_for_status()
-        return response.json()
-    except (ValueError,httpx.HTTPError):raise ValueError('Breakfast menu is unavailable. No plan was changed.') from None
+        # Production uses the standard library: scoped direct loopback only,
+        # without proxy settings or redirects, with bounded response bytes.
+        connection=http.client.HTTPConnection(u.hostname,u.port,timeout=8)
+        try:
+            connection.request('GET','/api/breakfast/service/planning-catalog',headers={'X-Breakfast-Service-Key':key})
+            response=connection.getresponse()
+            if response.status!=200:raise ValueError
+            raw=response.read(1_000_001)
+            if len(raw)>1_000_000:raise ValueError
+            result=json.loads(raw)
+            if not isinstance(result,dict) or not isinstance(result.get('meals'),list) or result.get('drinks')!=DRINKS:raise ValueError
+            return result
+        finally:
+            connection.close()
+    except (ValueError,TypeError,OSError,http.client.HTTPException):raise ValueError('Breakfast menu is unavailable. No plan was changed.') from None
 
 def plan_rows(db,a):
     return db.query(BreakfastPlanSlot).filter_by(allowance_id=a.id).order_by(BreakfastPlanSlot.guest_slot).all()
