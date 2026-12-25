@@ -60,7 +60,7 @@ def database_snapshot(database_url):
 
 def check_snapshot(result):
     """Checks schema/structural integrity, never assumes an old exception count."""
-    if result["schema_version"] not in {"0017_journal_linkage_review", "0018_staff_password_change", "0019_breakfast_entitlement"}:
+    if result["schema_version"] not in {"0017_journal_linkage_review", "0018_staff_password_change", "0019_breakfast_entitlement", "0020_breakfast_preselection"}:
         raise RuntimeError("Unexpected deployed review schema revision.")
     if result["orphan_review_references"] != 0:
         raise RuntimeError("Orphan evidence review transaction reference.")
