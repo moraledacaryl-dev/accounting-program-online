@@ -38,7 +38,7 @@ def ctx(monkeypatch):
         app = FastAPI()
         app.include_router(api_router, prefix="/api")
         app.dependency_overrides[get_db] = lambda: db
-        with TestClient(app) as client:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
             yield db, account, client
     engine.dispose()
 

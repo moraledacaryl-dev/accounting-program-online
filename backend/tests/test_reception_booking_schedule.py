@@ -219,7 +219,7 @@ def test_service_key_default_off_timezone_gate_and_generic_failure(monkeypatch):
     for key, value in values.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_ENABLED", raising=False)
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
         headers = {"X-Reception-Schedule-Key": KEY}
         assert client.get("/booking-schedule", headers=headers).status_code == 503
         monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_ENABLED", "true")

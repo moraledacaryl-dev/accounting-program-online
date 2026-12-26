@@ -17,7 +17,9 @@ from app.core.settings import looks_like_placeholder_secret, settings
 from app.db.database import get_db
 from app.models.entities import Beds24BookingMap, Booking
 
-router = APIRouter()
+from app.api.reception_private import require_private_reception_peer
+
+router = APIRouter(dependencies=[Depends(require_private_reception_peer)])
 
 
 def _configured_scope():
@@ -40,10 +42,11 @@ def _configured_scope():
 
 
 def _validated_timestamp(value: str | None, now: datetime):
-    # Accounting's normal importer sets naive UTC ISO text. Do not interpret
+    # Accounting's importer sets naive UTC ISO text; old persisted rows may
+    # use the equally valid space separator. Do not interpret
     # other formats or future timestamps as evidence that a source is current.
     if not isinstance(value, str) or not re.fullmatch(
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)?", value
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)?", value
     ):
         return None
     try:
@@ -74,7 +77,7 @@ def booking_source_evidence(
     # mirrored booking. An error attempt may overwrite last_synced_at, so do
     # not use a bare MAX over all maps. Unknown property IDs never match.
     successful = (
-        db.query(func.max(Beds24BookingMap.last_synced_at))
+        db.query(func.max(func.replace(Beds24BookingMap.last_synced_at, " ", "T")))
         .join(Booking, and_(Booking.id == Beds24BookingMap.local_booking_id,
                             Booking.external_source == "beds24",
                             Booking.external_booking_id == Beds24BookingMap.beds24_booking_id))
@@ -85,7 +88,7 @@ def booking_source_evidence(
     # Error rows without a confirmed property association cannot be attributed
     # to this property. This is recent known error evidence, not an error census.
     error = (
-        db.query(func.max(Beds24BookingMap.last_synced_at))
+        db.query(func.max(func.replace(Beds24BookingMap.last_synced_at, " ", "T")))
         .filter(Beds24BookingMap.beds24_property_id == property_id,
                 Beds24BookingMap.sync_status == "error")
         .scalar()
