@@ -1,4 +1,5 @@
 from fastapi import APIRouter
+from app.api.reception_cash import router as reception_cash_router
 from app.api.breakfast_entitlement import router as breakfast_entitlement_router
 from app.api.auth import router as auth_router
 from app.api.taxonomy import router as taxonomy_router
@@ -46,6 +47,8 @@ from app.api.roles_permissions import router as roles_permissions_router
 from app.api.system_settings import router as system_settings_router
 from app.api.integration import router as integration_router
 from app.api.integrations_beds24 import router as integrations_beds24_router
+from app.api.reception_booking_source import router as reception_booking_source_router
+from app.api.reception_booking_schedule import router as reception_booking_schedule_router
 from app.api.integrations_payroll import router as integrations_payroll_router
 from app.api.integrations_pos_review import router as integrations_pos_review_router
 from app.api.setup_imports import router as setup_imports_router
@@ -101,6 +104,8 @@ api_router.include_router(system_settings_router, prefix='/system-settings', tag
 api_router.include_router(integration_router, prefix='/integration', tags=['integration'])
 api_router.include_router(integration_review_router, prefix='/integration-review', tags=['integration-review'])
 api_router.include_router(integrations_beds24_router, prefix='/integrations/beds24', tags=['integrations-beds24'])
+api_router.include_router(reception_booking_source_router, prefix='/integrations/reception', tags=['reception'])
+api_router.include_router(reception_booking_schedule_router, prefix='/integrations/reception', tags=['reception'])
 api_router.include_router(integrations_payroll_router, prefix='/integrations/payroll', tags=['integrations-payroll'])
 api_router.include_router(integrations_pos_review_router, prefix='/integrations/pos-review', tags=['integrations-pos-review'])
 api_router.include_router(setup_imports_router, prefix='/setup-imports', tags=['setup-imports'])
@@ -108,3 +113,5 @@ api_router.include_router(search_router, prefix='/search', tags=['search'])
 api_router.include_router(events_router, prefix='/events', tags=['events'])
 
 api_router.include_router(breakfast_entitlement_router, prefix='/breakfast', tags=['breakfast-entitlement'])
+
+api_router.include_router(reception_cash_router, prefix="/integrations/reception", tags=["reception"])
