@@ -437,6 +437,7 @@ export default function BookingsPage() {
             <Link className="button-link secondary-link" href="/bookings/calendar">Calendar</Link>
             <Link className="button-link secondary-link" href="/guests">Open Guest CRM</Link>
             <Link className="button-link secondary-link" href="/room-folios">Open Folios</Link>
+            <a className="button-link secondary-link" href="https://beds24.com/control2.php" target="_blank" rel="noopener noreferrer">Open Beds24 (new tab)</a>
           </div>
         </div>
         {!!notice && <p className="success-text">{notice}</p>}
