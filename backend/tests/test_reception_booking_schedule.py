@@ -231,6 +231,10 @@ def test_service_key_default_off_timezone_gate_and_generic_failure(monkeypatch):
         assert client.get("/booking-schedule", headers=headers).status_code == 503
         assert calls == []
         monkeypatch.delenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY")
+        for attribute in ("integration_secret", "integration_api_key", "integration_password"):
+            with monkeypatch.context() as patch:
+                patch.setattr(api.settings, attribute, "  " + KEY + "  ")
+                assert client.get("/booking-schedule", headers=headers).status_code == 503
         response = client.get("/booking-schedule", headers=headers)
         assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
         assert calls == [(TOKEN, PROPERTY)]

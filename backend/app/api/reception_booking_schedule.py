@@ -16,11 +16,14 @@ def _configured_scope():
     key = os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY", "").strip()
     token = os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", "").strip()
     property_id = os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_PROPERTY_ID", "").strip()
-    other_keys = {settings.secret_key, settings.integration_receive_secret,
-                  settings.operations_integration_key, settings.accounting_staff_purchase_key,
-                  os.getenv("ACCOUNTING_RECEPTION_CASH_KEY", "").strip(),
-                  os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY", "").strip(),
-                  os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", "").strip()}
+    other_keys = {str(value or "").strip() for value in (
+        settings.secret_key, settings.integration_receive_secret,
+        settings.integration_secret, settings.integration_api_key, settings.integration_password,
+        settings.operations_integration_key, settings.accounting_staff_purchase_key,
+        os.getenv("ACCOUNTING_RECEPTION_CASH_KEY", ""),
+        os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY", ""),
+        os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
+    )}
     # The official filter's day is the provider property's timezone. The V2
     # property response does not expose timezone; require an owner-verified
     # setting before attempting any live read, never assume the OS time.
