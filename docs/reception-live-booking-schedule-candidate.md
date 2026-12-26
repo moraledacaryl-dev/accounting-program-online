@@ -33,7 +33,10 @@ retained; no guest PII, charges, raw responses, token or identifiers are
 returned, logged, or persisted. The upstream base response may contain fields we
 don't need; these are deliberately neither projected nor recorded.
 
-The response is count-only scheduled groups:
+The server-only response includes the numeric configured property scope ID for the
+Operations receiver to pin independently and strip before sending to staff.
+It contains no booking or guest identifier. The remaining response is count-only
+scheduled groups:
 - scheduled arrival groups (arrival today);
 - scheduled checkout groups (departure today);
 - scheduled overnight groups (arrival <= today < departure).

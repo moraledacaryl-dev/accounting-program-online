@@ -61,8 +61,20 @@ def _get(path, token, params, deadline):
             size = response.headers.get("Content-Length")
             if size is not None and (not size.isdecimal() or int(size) > MAX_BODY):
                 raise ScheduleUnavailable()
-            body = response.read(MAX_BODY + 1)
-            if len(body) > MAX_BODY or (size is not None and len(body) != int(size)) or time.monotonic() > deadline:
+            body = bytearray()
+            while True:
+                if time.monotonic() > deadline:
+                    raise ScheduleUnavailable()
+                # Each underlying read is socket-timeout bounded; check the
+                # total budget between chunks so trickle responses cannot keep
+                # an overall request alive indefinitely.
+                chunk = response.read1(min(65536, MAX_BODY + 1 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > MAX_BODY:
+                    raise ScheduleUnavailable()
+            if (size is not None and len(body) != int(size)) or time.monotonic() > deadline:
                 raise ScheduleUnavailable()
             return json.loads(body)
     except (URLError, OSError, HTTPTransportError, ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
@@ -287,7 +299,7 @@ def read_schedule_counts(token, property_id):
     if end < start or end.astimezone(PROPERTY_TZ).date() != day or time.monotonic() > deadline:
         raise ScheduleUnavailable()
     return {
-        "business_date": day.isoformat(), "timezone": "Asia/Manila",
+        "business_date": day.isoformat(), "timezone": "Asia/Manila", "property_scope_id": property_id,
         "coverage": "validated_paginated_scheduled_booking_groups",
         "source_read_started_at": start.isoformat(), "source_read_finished_at": end.isoformat(),
         **counts,

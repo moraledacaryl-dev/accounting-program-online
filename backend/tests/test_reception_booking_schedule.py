@@ -88,7 +88,7 @@ def test_one_page_scheduled_groups_not_physical_occupancy(harness):
     calls = harness(page(rows))
     result = source.read_schedule_counts(TOKEN, PROPERTY)
     assert result == {
-        "business_date": "2026-12-27", "timezone": "Asia/Manila",
+        "business_date": "2026-12-27", "timezone": "Asia/Manila", "property_scope_id": PROPERTY,
         "coverage": "validated_paginated_scheduled_booking_groups",
         "source_read_started_at": NOW.isoformat(), "source_read_finished_at": NOW.isoformat(),
         "scheduled_arrival_booking_groups": 2, "scheduled_checkout_booking_groups": 2,
@@ -253,8 +253,8 @@ def test_transport_fixed_https_no_redirect_no_proxy_and_body_cap(monkeypatch):
             return self
         def __exit__(self, *args):
             pass
-        def read(self, amount):
-            assert amount == source.MAX_BODY+1
+        def read1(self, amount):
+            assert 0 < amount <= 65536
             return b"x" * amount
     class Opener:
         def open(self, req, timeout):
@@ -274,8 +274,9 @@ def test_transport_fixed_https_no_redirect_no_proxy_and_body_cap(monkeypatch):
     assert source._NoRedirect().redirect_request(None,None,302,None,None,"https://evil.test") is None
     class Truncated(Response):
         headers = Headers({"Content-Length": "100"})
-        def read(self, amount):
-            return b"{}"
+        chunks = iter([b"{}", b""])
+        def read1(self, amount):
+            return next(self.chunks)
     monkeypatch.setattr(Opener, "open", lambda self, req, timeout: Truncated())
     with pytest.raises(source.ScheduleUnavailable):
         source._get("/bookings", TOKEN, [], source.time.monotonic()+20)
