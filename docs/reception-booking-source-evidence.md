@@ -21,7 +21,7 @@ Off by default, requiring a distinct high-entropy server-only
 `ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY` (sent in
 `X-Reception-Booking-Key`), verified exact numeric property scope
 `ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID`, and explicit
-`ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED=true`. The booking-evidence key must be distinct from the Reception cash key and other Accounting integration/application credentials; if the two Reception keys are reused, both views fail closed. Never forward the key or
+`ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED=true`. The booking-evidence key must be distinct from the Reception cash and schedule keys, dedicated Beds24 schedule token and other Accounting integration/application credentials; credential collisions hold the corresponding views. Never forward the key or
 endpoint directly to a staff browser. Operations must independently authorize
 the signed-in person and restrict network ingress before integration. Keep
 disabled until the owner reviews scope, property configuration, and staging.

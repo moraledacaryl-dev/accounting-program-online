@@ -28,6 +28,8 @@ def _configured_scope():
         settings.integration_api_key, settings.integration_password,
         settings.operations_integration_key, settings.accounting_staff_purchase_key,
         os.getenv("ACCOUNTING_RECEPTION_CASH_KEY", "").strip(),
+        os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY", ""),
+        os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", ""),
         os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
     )}
     if (os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED") != "true"
