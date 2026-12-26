@@ -1,4 +1,5 @@
 from fastapi import APIRouter
+from app.api.reception_cash import router as reception_cash_router
 from app.api.breakfast_entitlement import router as breakfast_entitlement_router
 from app.api.auth import router as auth_router
 from app.api.taxonomy import router as taxonomy_router
@@ -108,3 +109,5 @@ api_router.include_router(search_router, prefix='/search', tags=['search'])
 api_router.include_router(events_router, prefix='/events', tags=['events'])
 
 api_router.include_router(breakfast_entitlement_router, prefix='/breakfast', tags=['breakfast-entitlement'])
+
+api_router.include_router(reception_cash_router, prefix="/integrations/reception", tags=["reception"])
