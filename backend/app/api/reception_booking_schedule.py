@@ -3,13 +3,15 @@ import hmac
 import os
 import re
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
 
 from app.core.settings import looks_like_placeholder_secret, settings
 from app.services.reception_beds24_schedule import ScheduleUnavailable, read_schedule_counts
 
-router = APIRouter()
+from app.api.reception_private import require_private_reception_peer
+
+router = APIRouter(dependencies=[Depends(require_private_reception_peer)])
 
 
 def _configured_scope():

@@ -44,7 +44,7 @@ def test_both_read_routes_are_registered_and_isolated(monkeypatch):
             app = FastAPI()
             app.include_router(api_router, prefix="/api")
             app.dependency_overrides[get_db] = lambda: db
-            with TestClient(app) as client:
+            with TestClient(app, client=("127.0.0.1", 50000)) as client:
                 cash_headers = {"X-Reception-Cash-Key": CASH_KEY}
                 booking_headers = {"X-Reception-Booking-Key": BOOKING_KEY}
                 closed = client.get(CASH, headers=cash_headers)

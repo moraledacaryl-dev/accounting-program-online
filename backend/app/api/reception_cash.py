@@ -19,7 +19,9 @@ from app.db.database import get_db
 from app.models.entities import AccountTransfer, CashReconciliation, FinancialAccount, MoneyTransaction
 from app.services.cashflow_service import _cash_ledger_effect_filter
 
-router = APIRouter()
+from app.api.reception_private import require_private_reception_peer
+
+router = APIRouter(dependencies=[Depends(require_private_reception_peer)])
 NO_STORE = {"Cache-Control": "no-store"}
 SCALE = Decimal("0.0001")
 

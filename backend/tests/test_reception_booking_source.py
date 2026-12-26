@@ -25,7 +25,7 @@ def context(monkeypatch):
         monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED", "true")
         monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY", KEY)
         monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID", "123")
-        with TestClient(app) as client:
+        with TestClient(app, client=("127.0.0.1", 50000)) as client:
             yield db, client
     engine.dispose()
 
@@ -104,3 +104,24 @@ def test_future_and_unparseable_reports_are_held(context):
     assert result["latest_linked_successful_mirror_at"] is None
     assert result["latest_mapped_error_attempt_at"] is None
     assert result["source_heartbeat_at"] is None
+
+
+def test_historical_space_timestamp_orders_correctly_against_iso_t(context):
+    db, client = context
+    day = (datetime.now(timezone.utc) - timedelta(days=2)).date().isoformat()
+    add_map(db, "older-iso", "123", "synced", day + "T08:00:00")
+    add_map(db, "later-legacy", "123", "synced", day + " 15:30:00")
+    add_map(db, "legacy-error", "123", "error", day + " 16:15:00")
+    data = request(client).json()
+    assert data["latest_linked_successful_mirror_at"] == day + "T15:30:00+00:00"
+    assert data["latest_mapped_error_attempt_at"] == day + "T16:15:00+00:00"
+    assert data["complete_manifest_verified"] is False
+    assert data["source_heartbeat_at"] is None
+
+
+def test_forwarded_source_is_not_private(context):
+    _, client = context
+    for header in ("X-Forwarded-For", "Forwarded", "X-Real-IP"):
+        assert client.get("/booking-source-evidence", headers={
+            "X-Reception-Booking-Key": KEY, header: "127.0.0.1"
+        }).status_code == 404

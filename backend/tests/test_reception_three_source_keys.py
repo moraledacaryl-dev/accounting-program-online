@@ -66,7 +66,7 @@ def test_three_source_keys_and_token_are_mutually_exclusive(monkeypatch):
             app = FastAPI()
             app.include_router(api_router, prefix="/api")
             app.dependency_overrides[get_db] = lambda: db
-            with TestClient(app) as client:
+            with TestClient(app, client=("127.0.0.1", 50000)) as client:
                 cash = {"X-Reception-Cash-Key": CASH_KEY}
                 booking = {"X-Reception-Booking-Key": EVIDENCE_KEY}
                 schedule = {"X-Reception-Schedule-Key": SCHEDULE_KEY}

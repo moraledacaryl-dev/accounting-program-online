@@ -46,3 +46,9 @@ Future complete daily schedule requirements:
 
 Reference: https://wiki.beds24.com/index.php/API_V2.0 (pagination and read scope),
 https://beds24.com/api/v2/ (verify current endpoint filters).
+
+For same-host production Reception, source routes require direct loopback
+requests and reject forwarded traffic even if a key is present. Use the exact
+private loopback source; do not expose these paths through the public proxy.
+Historical Accounting mirror UTC timestamps with a space separator are
+normalized before ordering, so the newest valid same-day mirror is retained.
