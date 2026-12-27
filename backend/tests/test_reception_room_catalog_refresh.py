@@ -237,13 +237,16 @@ def test_unsupported_graph_cannot_be_unattended_approved():
     assert proof["catalog_fingerprint"] is None
 
 
-def test_manual_provider_read_started_before_later_hold_cannot_clear_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("hold_offset_seconds", [0, -90])
+def test_manual_provider_read_started_before_later_hold_cannot_clear_it(tmp_path, monkeypatch, hold_offset_seconds):
     """Interleaved real DB sessions: later hold wins old manual provider read."""
     engine = create_engine(f"sqlite:///{tmp_path / 'catalog.sqlite'}")
     Base.metadata.create_all(engine)
     cfg = config({"11":101,"12":102})
     baseline = projection(cfg, NOW-timedelta(hours=19))
-    clock = {"now": NOW-timedelta(minutes=1)}
+    clock = {"now": NOW-timedelta(minutes=3)}
+    worker_started = NOW-timedelta(minutes=2)
+    hold_time = NOW+timedelta(seconds=hold_offset_seconds)
 
     class ControlledDateTime(datetime):
         @classmethod
@@ -251,7 +254,9 @@ def test_manual_provider_read_started_before_later_hold_cannot_clear_it(tmp_path
             return clock["now"]
 
     monkeypatch.setattr(catalog, "datetime", ControlledDateTime)
-    monkeypatch.setattr(refresh, "_now", lambda: NOW)
+    monkeypatch.setattr(refresh, "_now", lambda: clock["now"])
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_AUTO_REFRESH_ENABLED", "true")
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED", "true")
     monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
     monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID", PROPERTY)
 
@@ -263,15 +268,18 @@ def test_manual_provider_read_started_before_later_hold_cannot_clear_it(tmp_path
         db.commit()
         monkeypatch.setattr(catalog, "_get", lambda *args: response(product(11),product(12)))
         plan = refresh.prepare_plan(db,expected_property=PROPERTY,expected_physical=2,expected_virtual=0)
-        old_raw = cache(db).value_json
         db.rollback()
+        clock["now"] = NOW-timedelta(minutes=1)
 
         def interleave(*args):
-            # While the manual read is in flight, another DB session commits
-            # a later confirmed invalidation of the approved cache.
-            clock["now"] = NOW
-            with Session(engine) as other:
-                assert refresh._hold(other, old_raw, plan, NOW) == "hold_review"
+            # Worker started earlier than the manual read but only confirms
+            # changed provider evidence and commits the hold after it starts.
+            # The second parameter simulates wall-clock rollback, so the
+            # changed marker, not just timestamp comparison, must win.
+            clock["now"] = hold_time
+            with Session(engine) as other, monkeypatch.context() as mp:
+                mp.setattr(catalog, "read_proof", lambda *a, **kw: projection(cfg, hold_time, changed=True))
+                assert refresh.refresh_due(other, plan, now=worker_started) == "hold_review"
             return response(product(11),product(12))
 
         monkeypatch.setattr(catalog, "_get", interleave)
@@ -279,7 +287,7 @@ def test_manual_provider_read_started_before_later_hold_cannot_clear_it(tmp_path
             catalog.capture(db, expected_property=PROPERTY, apply=True,
                             expected_physical=2, expected_virtual=0)
         db.rollback()
-        assert json.loads(cache(db).value_json)["invalidated_at"] == NOW.isoformat()
+        assert json.loads(cache(db).value_json)["invalidated_at"] == hold_time.isoformat()
         # Equal timestamp remains held, not an invented ordering.
         monkeypatch.setattr(catalog, "_get", lambda *args: response(product(11),product(12)))
         with pytest.raises(catalog.CatalogUnavailable, match="newer room catalog hold"):
@@ -287,7 +295,7 @@ def test_manual_provider_read_started_before_later_hold_cannot_clear_it(tmp_path
                             expected_physical=2, expected_virtual=0)
         db.rollback()
         # A genuinely new explicit manual verification may clear the hold.
-        clock["now"] = NOW+timedelta(seconds=1)
+        clock["now"] = hold_time+timedelta(seconds=1)
         result = catalog.capture(db, expected_property=PROPERTY, apply=True,
                                  expected_physical=2, expected_virtual=0)
         assert result["cached"] is True

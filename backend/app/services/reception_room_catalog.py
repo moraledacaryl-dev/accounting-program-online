@@ -303,6 +303,16 @@ def read_proof(db, *, expected_property, virtual_rooms=(), dependency_physical_r
 def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_rooms=(),
             apply=False, expected_physical=None, expected_virtual=None):
     """Protected operator invocation. Default is a read-only dry run."""
+    # Read the hold marker before the provider call when we intend to apply.
+    # A newly committed hold must win even if wall-clock ordering is ambiguous.
+    observed_hold = None
+    if apply:
+        observed = db.query(SystemSetting.value_json).filter(SystemSetting.key == CACHE_KEY).one_or_none()
+        try:
+            initial = json.loads(observed.value_json if observed else "{}")
+            observed_hold = initial.get("invalidated_at") if isinstance(initial, dict) else None
+        except (ValueError, TypeError):
+            pass
     proof = read_proof(db, expected_property=expected_property, virtual_rooms=virtual_rooms,
                        dependency_physical_rooms=dependency_physical_rooms)
     physical = sum(e["kind"] == "physical" for e in proof["rooms"].values())
@@ -333,7 +343,7 @@ def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_room
                         raise ValueError
                 except (ValueError, TypeError):
                     raise CatalogUnavailable("Current room catalog hold timestamp unavailable") from None
-                if invalidated >= proof_stamp:
+                if existing["invalidated_at"] != observed_hold or invalidated >= proof_stamp:
                     raise CatalogUnavailable("A newer room catalog hold requires a fresh verification")
         row.value_json = json.dumps(proof, sort_keys=True, separators=(",", ":"))
         row.updated_by = "protected-room-catalog-verification"

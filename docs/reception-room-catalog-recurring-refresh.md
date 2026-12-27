@@ -79,8 +79,11 @@ commit the same private evidence with a fresh timestamp. A service-owned
 non-symlink runtime lock prevents overlap; an exact compare-and-set under row
 lock refuses to overwrite newer operator evidence. Provider proof is dated
 at request start: even an explicitly authorized manual verification cannot
-clear a confirmed hold recorded at or after that read started. A fresh
-manual check after the hold can re-certify through the existing approval. On transport/provider error,
+clear a confirmed hold recorded at or after that read started. The hold is
+timestamped at actual confirmation under the row lock, not at worker start;
+a changed hold marker also blocks the in-flight manual read even if clock
+ordering is ambiguous. A fresh manual check after the hold can re-certify
+through the existing approval. On transport/provider error,
 no positive evidence is recorded; prior proof expires at its original 24-hour
 TTL. On confirmed mapping/catalog drift, invalidate only the matching private
 cache and retain suppression of formerly certified physical claims until a

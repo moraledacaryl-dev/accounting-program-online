@@ -124,7 +124,7 @@ def _matches(data, plan):
         return False
 
 
-def _hold(db, old_raw, plan, now):
+def _hold(db, old_raw, plan):
     # Only invalidate the exact previously approved cache we observed. A newer
     # operator certificate must not be overwritten by an old periodic approval.
     row = _row(db, lock=True)
@@ -132,7 +132,9 @@ def _hold(db, old_raw, plan, now):
         db.rollback()
         return "hold_review"
     value = _load_raw(row.value_json)
-    value["invalidated_at"] = now.isoformat()
+    # Record the actual later confirmation under the row lock, never the
+    # earlier worker start time or caller-supplied due-check timestamp.
+    value["invalidated_at"] = _now().isoformat()
     row.value_json = json.dumps(value, sort_keys=True, separators=(",", ":"))
     row.updated_by = "protected-room-catalog-refresh-hold"
     db.commit()
@@ -156,7 +158,7 @@ def refresh_due(db, plan, *, now=None):
         return "hold_review"
     if (prop != plan["property_id"] or os.getenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED") != "true" or
             catalog._fingerprint(config, prop) != plan["map_fingerprint"]):
-        return _hold(db, old_raw, plan, now)
+        return _hold(db, old_raw, plan)
     stamp = _stamp(previous)
     if row is not None and (stamp is None or stamp > now):
         return "hold_review"
@@ -169,18 +171,18 @@ def refresh_due(db, plan, *, now=None):
         # No cache write on a temporary provider/transport outage; TTL applies.
         return "transient_unavailable"
     except catalog.CatalogUnavailable:
-        return _hold(db, old_raw, plan, now)
+        return _hold(db, old_raw, plan)
     if (proof.get("map_fingerprint") != plan["map_fingerprint"] or
             proof.get("catalog_fingerprint") != plan["catalog_fingerprint"] or
             _digest(proof.get("rooms")) != plan["projection_fingerprint"] or
             _counts(proof["rooms"]) != (plan["expected_physical"], plan["expected_virtual"])):
-        return _hold(db, old_raw, plan, now)
+        return _hold(db, old_raw, plan)
     db.expire_all()
     current = load_beds24_settings(db)
     active = {r.id for r in db.query(Room.id).filter(Room.is_active.is_(True)).all()}
     if (catalog._fingerprint(current, prop) != plan["map_fingerprint"] or
             any(e["local_room_id"] not in active for e in proof["rooms"].values())):
-        return _hold(db, old_raw, plan, now)
+        return _hold(db, old_raw, plan)
     # Exact compare-and-set under DB lock. A concurrent operator update or
     # another refresh wins; never overwrite it with a stale provider read.
     row = _row(db, lock=True)
