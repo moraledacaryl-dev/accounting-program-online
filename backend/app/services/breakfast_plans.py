@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, StrictInt
 from app.models.entities import BreakfastPlanSlot, BreakfastGuestSlot, BreakfastReservation, BreakfastAllowance, Booking
 from app.core.business_clock import business_today
+from app.services.audit_service import record_audit
 from app.services.breakfast_entitlement import StrictModel, EntitlementConflict, locked_booking, allowance_for, eligible_booking, legacy_breakfast_evidence
 
 Drink = Literal['brewed_coffee','sikwate']
@@ -61,7 +62,7 @@ def read(db,booking_id,day):
     a=allowance_for(db,booking_id,day)
     return [view(db,p,day) for p in plan_rows(db,a)] if a else []
 
-def save(db,booking_id,day,payload,user,menu):
+def save(db,booking_id,day,payload,user,menu,*,audit_actor=None):
     if not enabled() or not planning_day(day):raise ValueError('Choose today or tomorrow for breakfast planning.')
     b=locked_booking(db,booking_id,day)
     a=allowance_for(db,booking_id,day)
@@ -80,6 +81,7 @@ def save(db,booking_id,day,payload,user,menu):
         same=row and row.status=='planned' and (row.catalog_item_id,row.drink_choice,row.note)==(payload.catalog_item_id,payload.drink_choice,payload.note)
     if same:return view(db,row,day)
     if payload.expected_revision!=(row.revision if row else 0):raise EntitlementConflict('Plan changed. Refresh before editing.')
+    before = {**view(db,row,day), 'booking_id':booking_id, 'service_date':day.isoformat()} if row else None
     if not row:
         row=BreakfastPlanSlot(allowance_id=a.id,guest_slot=payload.guest_slot,revision=0)
         db.add(row)
@@ -92,6 +94,17 @@ def save(db,booking_id,day,payload,user,menu):
         row.status='planned'
     row.revision+=1
     row.updated_by=user
+    # Append each accepted revision in the same transaction as the plan.
+    # An unchanged retry above must not generate a second event.
+    db.flush()
+    after = {**view(db,row,day), 'booking_id':booking_id, 'service_date':day.isoformat()}
+    if audit_actor is None:
+        from types import SimpleNamespace
+        audit_actor = SimpleNamespace(username=user)
+    record_audit(db, entity_type='breakfast_plan_slot', entity_id=row.id,
+                 action='cancelled' if payload.cancel else ('updated' if before else 'created'),
+                 user=audit_actor, before=before, after=after, source_app='accounting',
+                 correlation_id=f'breakfast-plan:{row.id}:{row.revision}')
     db.commit()
     return view(db,row,day)
 
