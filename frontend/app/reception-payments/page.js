@@ -233,7 +233,7 @@ export default function ReceptionPaymentsPage(){
         {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}</li>)}</ul></section>}
         {terminal&&<p role="status">{STATUS[detail.status]}</p>}
         {detail.verified_credit_reference&&<p className={styles.evidenceDetail}>Verified credit: {detail.verified_credit_reference}</p>}
-        {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>
+        {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>}
         {detail.status==='received_pending_posting'&&<a href="/cashflow/ledger">Open Accounting ledger</a>}
       </>}
     </Drawer>}
