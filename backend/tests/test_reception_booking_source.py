@@ -125,3 +125,106 @@ def test_forwarded_source_is_not_private(context):
         assert client.get("/booking-source-evidence", headers={
             "X-Reception-Booking-Key": KEY, header: "127.0.0.1"
         }).status_code == 404
+
+def test_mirror_list_scoped_default_off_and_minimal_rows(context, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    db, client = context
+    path = "/booking-mirror-list"
+    headers = {"X-Reception-Booking-Key": KEY}
+    assert client.get(path, headers=headers).status_code == 503
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
+    assert client.get(path).status_code == 401
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    for key, prop in (("known", "123"), ("other", "456")):
+        add_map(db, key, prop, "synced", now.isoformat())
+        row = db.query(Beds24BookingMap).filter_by(beds24_booking_id=key).one()
+        row.beds24_check_in = day.isoformat()
+        row.beds24_check_out = (day + timedelta(days=1)).isoformat()
+        row.beds24_room_name = "Garden Suite"
+        row.beds24_unit_name = "Room 5"
+        row.beds24_num_adult = 2
+        row.beds24_num_child = 1
+        row.beds24_total_balance = 450
+        row.raw_snapshot = json.dumps({"status": "confirmed", "totalBalance": 450, "currency": "PHP", "email": "secret@example.test"})
+    db.commit()
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    result = response.json()
+    assert result["complete_manifest_verified"] is False
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["guest_count"] == 3
+    assert result["rows"][0]["unit_name"] == "Room 5"
+    assert result["rows"][0]["mirrored_balance_php"] == "450.00"
+    assert "secret" not in response.text and '"other"' not in response.text
+    assert client.get(path, headers={**headers, "X-Forwarded-For": "127.0.0.1"}).status_code == 404
+    row = db.query(Beds24BookingMap).filter_by(beds24_booking_id="known").one()
+    row.raw_snapshot = '{"status":"unknown future status","currency":"PHP","totalBalance":450}'
+    db.commit()
+    assert client.get(path, headers=headers).json()["rows"] == []
+
+
+def test_mirror_list_explicit_link_matching_and_multi_unit_conflict(context, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    from app.models.entities import Room, RoomType, SystemSetting
+    db, client = context
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    typ = RoomType(code="SYNTH", name="Garden Suite")
+    db.add(typ)
+    db.flush()
+    a, b = Room(room_no="501", name="Room 501", room_type_id=typ.id), Room(room_no="502", name="Room 502", room_type_id=typ.id)
+    db.add_all([a, b])
+    db.flush()
+    setting = SystemSetting(key="integrations", value_json="{}")
+    db.add(setting)
+    db.commit()
+    def configure(room=None, unit=None):
+        setting.value_json = json.dumps({"beds24":{"room_map_by_room_id":room or {}, "room_map_by_unit_id":unit or {}}})
+        db.commit()
+    def create(key, prop, rid, uid, *, current=True):
+        add_map(db, key, prop, "synced", now.isoformat())
+        row = db.query(Beds24BookingMap).filter_by(beds24_booking_id=key).one()
+        row.beds24_room_id, row.beds24_unit_id = rid, uid
+        row.beds24_check_in = (today if current else today - timedelta(days=10)).isoformat()
+        row.beds24_check_out = (today+timedelta(days=1) if current else today-timedelta(days=9)).isoformat()
+        row.raw_snapshot = '{"status":"confirmed"}'
+        row.local_booking.room_id = a.id
+        row.local_booking.room_name = "STALE FREE TEXT"
+        db.commit()
+        return row
+    row = create("current-1", "123", "99", "900")
+    def view():
+        resp=client.get("/booking-mirror-list",headers={"X-Reception-Booking-Key":KEY})
+        assert resp.status_code == 200
+        assert len(resp.json()["rows"]) == 1
+        assert "STALE FREE TEXT" not in resp.text and "Room 502" not in resp.text
+        v=resp.json()["rows"][0]
+        return v["room_name"], v["unit_name"]
+    assert view() == ("Beds24 room/type ID 99",None)
+    configure({"99":a.id})
+    assert view() == ("Room 501",None)
+    configure({"99":a.id},{"900":a.id})
+    assert view() == ("Garden Suite","Room 501")
+    configure({"99":a.id},{"900":b.id})
+    assert view() == ("Beds24 room/type ID 99",None)
+    configure({"99":a.id})
+    create("history-multi","123","99","901",current=False)
+    assert view() == ("Beds24 room/type ID 99",None)
+    configure({"99":a.id},{"900":a.id})
+    assert view() == ("Garden Suite","Room 501")
+    create("history-reused","456","100","900",current=False)
+    assert view() == ("Beds24 room/type ID 99",None)
+    configure({"99":b.id})
+    assert view() == ("Beds24 room/type ID 99",None)
+    configure({"99":a.id})
+    create("history-room-reused","456","99",None,current=False)
+    assert view() == ("Beds24 room/type ID 99",None)
+    configure({"99":a.id},{"900":a.id})
+    a.is_active = False
+    db.commit()
+    assert view() == ("Beds24 room/type ID 99",None)
