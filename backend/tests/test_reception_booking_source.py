@@ -228,3 +228,60 @@ def test_mirror_list_explicit_link_matching_and_multi_unit_conflict(context, mon
     a.is_active = False
     db.commit()
     assert view() == ("Beds24 room/type ID 99",None)
+
+
+def test_private_accounting_folio_details_opt_in_scope_single_ledger_and_currency(context, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    from app.models.entities import BookingFolio, BookingFolioLine
+    from app.services.guest_service import folio_balance_summary
+    db, client = context
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    add_map(db, "local-ledger", "123", "synced", now.isoformat())
+    add_map(db, "other-property", "456", "synced", now.isoformat())
+    for row in db.query(Beds24BookingMap).all():
+        row.beds24_check_in = day.isoformat()
+        row.beds24_check_out = (day + timedelta(days=1)).isoformat()
+        row.local_booking.status = "confirmed"
+        row.raw_snapshot = '{"status":"confirmed"}'
+    booking = db.query(Beds24BookingMap).filter_by(beds24_booking_id="local-ledger").one().local_booking
+    folio = BookingFolio(booking_id=booking.id, folio_no="FICT-1")
+    db.add(folio)
+    db.flush()
+    db.add_all([
+        BookingFolioLine(folio_id=folio.id, line_type="room_charge", amount=1500, description="PRIVATE LINE"),
+        BookingFolioLine(folio_id=folio.id, line_type="payment", amount=800),
+        BookingFolioLine(folio_id=folio.id, line_type="refund", amount=50),
+    ])
+    db.commit()
+    def read():
+        resp = client.get("/booking-mirror-list", headers={"X-Reception-Booking-Key":KEY})
+        assert resp.status_code == 200
+        assert "PRIVATE LINE" not in resp.text and "other-property" not in resp.text
+        assert len(resp.json()["rows"]) == 1
+        return resp.json()["rows"][0]
+    assert "accounting_folio_balance_php" not in read()
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_FOLIO_DETAILS_ENABLED", "true")
+    monkeypatch.setattr(reception_booking_source, "load_system_settings", lambda db: {"general":{"currency":"PHP"}})
+    result = read()
+    assert result["accounting_booking_ref"] == f"BOOK-{booking.id}"
+    assert result["accounting_status"] == "confirmed"
+    assert result["mirrored_balance_php"] is None
+    assert result["accounting_folio_balance_php"] == "750.00"
+    assert float(result["accounting_folio_balance_php"]) == folio_balance_summary(folio)["balance"]
+    assert client.get("/booking-mirror-list").status_code == 401
+    assert client.get("/booking-mirror-list", headers={"X-Reception-Booking-Key":KEY,"X-Forwarded-For":"127.0.0.1"}).status_code == 404
+    mapping = db.query(Beds24BookingMap).filter_by(beds24_booking_id="local-ledger").one()
+    mapping.raw_snapshot = json.dumps({"status":"confirmed", "currency":"USD"})
+    db.commit()
+    assert read()["accounting_folio_balance_php"] is None
+    mapping.raw_snapshot = '{"status":"confirmed"}'
+    db.commit()
+    monkeypatch.setattr(reception_booking_source, "load_system_settings", lambda db: {"general":{"currency":"USD"}})
+    assert read()["accounting_folio_balance_php"] is None
+    monkeypatch.setattr(reception_booking_source, "load_system_settings", lambda db: {"general":{"currency":"PHP"}})
+    db.add(BookingFolio(booking_id=booking.id, folio_no="FICT-2"))
+    db.commit()
+    assert read()["accounting_folio_balance_php"] is None
