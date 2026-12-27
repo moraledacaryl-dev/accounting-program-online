@@ -119,7 +119,7 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
     migrate('head')
     with sqlite3.connect(path) as c:
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0020_breakfast_preselection'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0021_reception_payment_evidence'
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'))
 
 @pytest.mark.parametrize('legacy_date_kind',['timestamp','unknown'])

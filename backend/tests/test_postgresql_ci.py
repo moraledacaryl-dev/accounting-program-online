@@ -24,11 +24,11 @@ pytestmark = pytest.mark.skipif(engine.dialect.name != 'postgresql', reason='Pos
 def test_postgresql_migration_head_and_auth_security_tables_exist():
     with engine.connect() as connection:
         head = connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-        assert head == '0020_breakfast_preselection'
+        assert head == '0021_reception_payment_evidence'
         columns = set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'")).scalars())
         assert {'must_change_password', 'session_version'} <= columns
         tables = set(connection.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'")).scalars())
-    for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'):
+    for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots','reception_payment_observations','reception_payment_decisions'):
         assert table in tables
 
 
@@ -125,3 +125,64 @@ def test_postgresql_breakfast_guest_slot_concurrent_reservation():
         allowance=db.query(BreakfastAllowance).filter_by(booking_id=bid).one()
         assert db.query(BreakfastGuestSlot).filter_by(allowance_id=allowance.id).count()==1
         assert db.query(BreakfastReservation).filter_by(allowance_id=allowance.id).count()==1
+
+
+def test_postgresql_reception_payment_retry_and_independent_review_are_concurrent_safe(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from datetime import date
+    from decimal import Decimal
+    from fastapi import HTTPException
+    from app.models.entities import User, ExternalEmployeeReference
+    from app.models.reception_payment import ReceptionPaymentObservation, ReceptionPaymentDecision
+    from app.services import reception_payment_observation as svc
+    from app.services.reception_daily_scope import STAFF_SOURCE
+
+    marker=uuid4().hex[:12]
+    with SessionLocal() as db:
+        drawer=FinancialAccount(code=f'RECEIPT-{marker}',name='Fictional payment drawer',account_type='cash_drawer',
+            currency='PHP',is_active=True,requires_daily_reconciliation=True,requires_physical_count=True)
+        staff=User(username=f'test-receipt-{marker}',role='front_desk',hashed_password='fictional',is_active=True,must_change_password=False)
+        owner=User(username=f'test-owner-{marker}',role='owner',hashed_password='fictional',is_active=True,must_change_password=False)
+        db.add_all([drawer,staff,owner]);db.flush()
+        canonical=str(100000000+staff.id)
+        db.add(ExternalEmployeeReference(external_source=STAFF_SOURCE,source_staff_id=canonical,
+            employee_code=f'TEST-{marker}',display_name='Fictional Reception',department='Reception',primary_department='Front Desk',active=True))
+        db.commit()
+        staff_id,owner_id,drawer_id,drawer_code=staff.id,owner.id,drawer.id,drawer.code
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_SCOPE_ENABLED','true')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID',str(drawer_id))
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE',drawer_code)
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_STAFF_USER_LINKS_JSON','{"%s":"%s"}'%(staff_id,canonical))
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_REVIEWER_IDS_JSON','["%s"]'%owner_id)
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED','true')
+    monkeypatch.setattr(svc,'business_today',lambda:'2026-12-27')
+    ref=f'BANK-{marker}'
+    payload=svc.PaymentInput(request_key=uuid4(),payment_date=date(2026,12,26),method='bank_transfer',
+        amount=Decimal('471.23'),online_reference=ref,issuer_receipt_no=f'RECEIPT-{marker}')
+    def race(fn):
+        barrier=Barrier(2)
+        def worker():
+            barrier.wait(timeout=10)
+            with SessionLocal() as db:
+                try:
+                    return ('ok',fn(db))
+                except HTTPException as exc:
+                    return ('error',exc.status_code)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(worker),pool.submit(worker)]
+            return [f.result(timeout=25) for f in futures]
+    submitted=race(lambda db:svc.submit_observation(db,staff_id,payload))
+    assert all(kind=='ok' for kind,_ in submitted)
+    ids={row['id'] for _,row in submitted};assert len(ids)==1
+    observation_id=ids.pop()
+    decision=svc.DecisionInput(expected_revision=1,action='confirm_online_credit',reason='Fictional independent credit',
+        credit_date=date(2026,12,26),credit_amount=Decimal('471.23'),credit_reference=ref)
+    reviewed=race(lambda db:svc.review_observation(db,owner_id,observation_id,decision))
+    assert sorted(kind for kind,_ in reviewed)==['error','ok']
+    assert [value for kind,value in reviewed if kind=='error']==[409]
+    with SessionLocal() as db:
+        assert db.query(ReceptionPaymentObservation).filter_by(actor_id=staff_id).count()==1
+        assert db.query(ReceptionPaymentDecision).filter_by(observation_id=observation_id).count()==1
+        assert db.get(ReceptionPaymentObservation,observation_id).status=='received_pending_posting'
+        assert db.query(MoneyTransaction).filter_by(reference_no=ref).count()==0
