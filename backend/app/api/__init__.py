@@ -115,3 +115,6 @@ api_router.include_router(events_router, prefix='/events', tags=['events'])
 api_router.include_router(breakfast_entitlement_router, prefix='/breakfast', tags=['breakfast-entitlement'])
 
 api_router.include_router(reception_cash_router, prefix="/integrations/reception", tags=["reception"])
+
+from app.api.reception_payment_observations import router as reception_payment_observations_router
+api_router.include_router(reception_payment_observations_router, prefix='/reception-payment-observations', tags=['reception-payment-evidence'])
