@@ -287,6 +287,13 @@ def booking_mirror_list(
                      "mirrored_at": timestamp, "mirrored_balance_php": balance}
         if include_folio_details:
             row.update(_accounting_folio_details(booking, raw, currency))
+            # Exact property-scoped linked provider ID, never a guest/payment URL,
+            # session token, OTA reference or the local BOOK- id. The receiver
+            # validates the numeric ID again and builds the verified host link.
+            linked_id = _source_id(mapping.beds24_booking_id)
+            source_ids = [_source_id(raw[k]) for k in ('id', 'bookId') if k in raw and raw[k] not in (None, '')]
+            row['beds24_booking_id'] = (linked_id if linked_id and linked_id == booking.external_booking_id
+                                        and all(source_id == linked_id for source_id in source_ids) else None)
         rows.append(row)
     return _reply(200, {"coverage": "partial_booking_mirror", "complete_manifest_verified": False,
                        "property_id": property_id, "business_date": today, "retrieved_at": now.isoformat(), "rows": rows})

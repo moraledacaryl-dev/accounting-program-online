@@ -285,3 +285,38 @@ def test_private_accounting_folio_details_opt_in_scope_single_ledger_and_currenc
     db.add(BookingFolio(booking_id=booking.id, folio_no="FICT-2"))
     db.commit()
     assert read()["accounting_folio_balance_php"] is None
+
+
+def test_beds24_host_link_id_only_for_exact_private_linked_numeric_source(context, monkeypatch):
+    from zoneinfo import ZoneInfo
+    db, client = context
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    for ident, prop in (("987654321", "123"), ("987654322", "456"), ("987654323", "123")):
+        add_map(db, ident, prop, "synced", now.isoformat())
+    for row in db.query(Beds24BookingMap).all():
+        row.beds24_check_in = day.isoformat()
+        row.beds24_check_out = (day + timedelta(days=1)).isoformat()
+        row.local_booking.status = "confirmed"
+        row.raw_snapshot = '{"status":"confirmed","id":987654321,"viewBooking":"https://example.invalid/private"}'
+    good = db.query(Beds24BookingMap).filter_by(beds24_booking_id="987654321").one()
+    bad = db.query(Beds24BookingMap).filter_by(beds24_booking_id="987654323").one()
+    bad.raw_snapshot = '{"status":"confirmed","id":987654999}'
+    db.commit()
+
+    def rows():
+        response = client.get("/booking-mirror-list", headers={"X-Reception-Booking-Key":KEY})
+        assert response.status_code == 200, response.text
+        assert "987654322" not in response.text and "example.invalid" not in response.text
+        assert len(response.json()["rows"]) == 2
+        return response.json()["rows"]
+
+    assert all("beds24_booking_id" not in row for row in rows())
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_FOLIO_DETAILS_ENABLED", "true")
+    monkeypatch.setattr(reception_booking_source, "load_system_settings", lambda db: {"general":{"currency":"PHP"}})
+    by_ref = {row["accounting_booking_ref"]:row for row in rows()}
+    assert by_ref[f"BOOK-{good.local_booking_id}"]["beds24_booking_id"] == "987654321"
+    assert by_ref[f"BOOK-{bad.local_booking_id}"]["beds24_booking_id"] is None
+    assert client.get("/booking-mirror-list").status_code == 401
+
