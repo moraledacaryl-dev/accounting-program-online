@@ -61,7 +61,7 @@ def get_plans(booking_id:int,service_date:date,db:Session=Depends(get_db),user=D
 @router.put('/plans/{booking_id}/{service_date}')
 def put_plan(booking_id:int,service_date:date,payload:plans.Plan,db:Session=Depends(get_db),user=Depends(require_permissions('bookings.edit'))):
     if not plans.enabled() or not configured_key():raise HTTPException(503,'Breakfast planning is not configured.')
-    return respond(db,lambda:plans.save(db,booking_id,service_date,payload,user.username,plans.catalog(configured_key()) if not payload.cancel else {}))
+    return respond(db,lambda:plans.save(db,booking_id,service_date,payload,user.username,plans.catalog(configured_key()) if not payload.cancel else {},audit_actor=user))
 
 @router.get('/service/plans/{service_date}',dependencies=[Depends(require_service_key)])
 def service_plans(service_date:date,db:Session=Depends(get_db)):
