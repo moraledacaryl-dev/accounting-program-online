@@ -1,0 +1,349 @@
+"""Reception payment observations: independent evidence, never a money writer."""
+import base64
+import binascii
+from datetime import date, datetime, timezone
+from decimal import Decimal
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+
+from app.core.business_clock import business_today
+from app.models.entities import (
+    BookingFolioLine, EventPayment, IntegrationReviewItem,
+    MoneyTransaction, Record, RecordSettlement, AccountTransfer,
+)
+from app.models.reception_payment import ReceptionPaymentObservation as Observation, ReceptionPaymentDecision
+from app.services import reception_daily_scope as policy
+from app.services.attachment_security_service import inspect_attachment_content, scan_quarantined_file
+
+MAX_IMAGE = 2 * 1024 * 1024
+ONLINE_METHODS = {'bank_transfer', 'gcash'}
+STATUSES = ('unconfirmed', 'discrepancy', 'received_pending_posting', 'linked_existing')
+
+
+class PaymentInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_key: UUID
+    payment_date: date
+    method: Literal['cash', 'bank_transfer', 'gcash']
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    source: Literal['manual', 'pos', 'beds24', 'inventory', 'accounting'] = 'manual'
+    issuer_receipt_no: str | None = Field(default=None, max_length=120)
+    online_reference: str | None = Field(default=None, max_length=120)
+    missing_reference_reason: str | None = Field(default=None, max_length=1000)
+    booking_reference: str | None = Field(default=None, max_length=120)
+    folio_reference: str | None = Field(default=None, max_length=120)
+    note: str | None = Field(default=None, max_length=1000)
+    photo_mime: Literal['image/jpeg', 'image/png'] | None = None
+    photo_base64: str | None = Field(default=None, max_length=((MAX_IMAGE + 2)//3)*4)
+
+
+class DecisionInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_revision: int = Field(gt=0)
+    action: Literal['confirm_online_credit', 'flag', 'link_existing']
+    reason: str = Field(min_length=1, max_length=2000)
+    credit_date: date | None = None
+    credit_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    credit_reference: str | None = Field(default=None, max_length=120)
+    existing_transaction_id: int | None = Field(default=None, gt=0)
+
+
+def require_payment_scope(db):
+    if os.getenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED', '').lower() != 'true':
+        raise HTTPException(404, 'Reception payment evidence unavailable.')
+    return policy.require_scope(db)
+
+
+def _clean(value):
+    return value.strip() or None if value is not None else None
+
+
+def _ref(value):
+    value = _clean(value)
+    if value and (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,119}', value)):
+        raise HTTPException(422, 'Enter the actual receipt or payment reference as shown.')
+    return value
+
+
+def _key(*pieces):
+    return hashlib.sha256(json.dumps(pieces, separators=(',', ':')).encode()).hexdigest()
+
+
+def _reference_key(kind, day, method, ref):
+    return _key(kind, day.isoformat(), method, ref.casefold()) if ref else None
+
+
+def _validate_date(day):
+    if day > date.fromisoformat(business_today()):
+        raise HTTPException(422, 'Payment or credit date cannot be in the future.')
+
+
+def _photo(payload):
+    if not payload.photo_base64 and not payload.photo_mime:
+        return None, None
+    if not payload.photo_base64 or not payload.photo_mime:
+        raise HTTPException(422, 'Provide a JPEG or PNG receipt photo.')
+    try:
+        data = base64.b64decode(payload.photo_base64, validate=True)
+        if not data or len(data) > MAX_IMAGE:
+            raise ValueError('Image size')
+        inspection = inspect_attachment_content(
+            'receipt.jpg' if payload.photo_mime == 'image/jpeg' else 'receipt.png',
+            data, payload.photo_mime)
+    except (ValueError, binascii.Error):
+        raise HTTPException(422, 'Receipt photo is invalid, mismatched or exceeds 2 MiB.') from None
+    # Reuse production's mandatory malware scanner. Never expose a public upload path.
+    with tempfile.TemporaryDirectory(prefix='receipt-scan-') as folder:
+        path = Path(folder) / ('receipt' + inspection.extension)
+        path.write_bytes(data)
+        scan_quarantined_file(path)
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _reference_candidates(db, refs):
+    """Conservative holds, never automatic payment matching (no amount criterion)."""
+    refs = {v.casefold() for v in refs if v}
+    if not refs:
+        return False
+    for model, col in (
+        (MoneyTransaction, MoneyTransaction.reference_no),
+        (AccountTransfer, AccountTransfer.reference_no),
+        (Record, Record.document_ref),
+        (RecordSettlement, RecordSettlement.reference_no),
+        (EventPayment, EventPayment.reference_no),
+        (BookingFolioLine, BookingFolioLine.reference_no),
+        (IntegrationReviewItem, IntegrationReviewItem.source_event_id),
+        (IntegrationReviewItem, IntegrationReviewItem.source_entity_id),
+    ):
+        if db.execute(select(model.id).where(func.lower(func.trim(col)).in_(refs)).limit(1)).first():
+            return True
+    # Exact quoted values can occur in source payloads before a ledger record exists.
+    # False-positive holds are acceptable; this does not inspect or expose payloads.
+    for ref in refs:
+        if db.execute(select(IntegrationReviewItem.id).where(
+            func.lower(IntegrationReviewItem.payload_json).contains(json.dumps(ref), autoescape=True)
+        ).limit(1)).first():
+            return True
+    return False
+
+
+def _other_observation_candidates(db, refs, exclude_id=None):
+    refs = {v.casefold() for v in refs if v}
+    if not refs:
+        return False
+    q = select(Observation.id).where(or_(
+        func.lower(func.trim(Observation.online_reference)).in_(refs),
+        func.lower(func.trim(Observation.issuer_receipt_no)).in_(refs),
+        func.lower(func.trim(Observation.verified_credit_reference)).in_(refs),
+    ))
+    if exclude_id is not None:
+        q = q.where(Observation.id != exclude_id)
+    return bool(db.execute(q.limit(1)).first())
+
+
+def _serialize(row, *, owner=False):
+    result = dict(id=row.id, payment_date=row.business_date.isoformat(), method=row.method,
+                  amount=str(row.amount), issuer_receipt_no=row.issuer_receipt_no,
+                  online_reference=row.online_reference, missing_reference_reason=row.missing_reference_reason,
+                  booking_reference=row.booking_reference, folio_reference=row.folio_reference, note=row.note,
+                  has_photo=bool(row.photo_sha256), status=row.status, revision=row.revision,
+                  created_at=row.created_at.isoformat())
+    if owner:
+        result.update(actor_id=row.actor_id, canonical_staff_id=row.canonical_staff_id,
+                      has_candidate_duplicate=row.has_candidate_duplicate, reviewer_id=row.reviewer_id,
+                      reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None,
+                      review_reason=row.review_reason,
+                      verified_credit_date=row.verified_credit_date.isoformat() if row.verified_credit_date else None,
+                      verified_credit_reference=row.verified_credit_reference,
+                      existing_transaction_id=row.existing_transaction_id)
+    return result
+
+
+def submit_observation(db, user_id, payload):
+    scope = require_payment_scope(db)
+    staff_id = policy.staff_actor(db, scope, user_id)
+    if payload.source != 'manual':
+        raise HTTPException(409, 'Use the original payment in its source app; do not enter it twice.')
+    if payload.method not in ONLINE_METHODS:
+        raise HTTPException(409, 'Cash capture is held until drawer custody, count and independent review are verified.')
+    _validate_date(payload.payment_date)
+    online, receipt = _ref(payload.online_reference), _ref(payload.issuer_receipt_no)
+    missing_reason = _clean(payload.missing_reference_reason)
+    photo, photo_sha = _photo(payload)
+    if not online and (not missing_reason or not photo):
+        raise HTTPException(422, 'If the online reference is missing, provide a photo and explain why.')
+    request_key = str(payload.request_key)
+    canonical = dict(payment_date=payload.payment_date.isoformat(), method=payload.method,
+                     amount=format(payload.amount, '.2f'), online_reference=online,
+                     receipt=receipt, missing_reason=missing_reason, booking_reference=_clean(payload.booking_reference),
+                     folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_sha=photo_sha)
+    fingerprint = _key(canonical)
+    def prior():
+        return db.execute(select(Observation).where(
+            Observation.actor_id == user_id, Observation.request_key == request_key)).scalar_one_or_none()
+    existing = prior()
+    if existing:
+        if existing.payload_hash == fingerprint and existing.canonical_staff_id == staff_id:
+            return _serialize(existing)
+        raise HTTPException(409, 'This submission key belongs to different evidence. Do not retry it.')
+    online_key = _reference_key('online', payload.payment_date, payload.method, online)
+    # Receipt numbering may be issuer-specific; treat same date/reference as ambiguous across methods.
+    receipt_key = _reference_key('receipt', payload.payment_date, 'receipt', receipt)
+    duplicate = (_reference_candidates(db, (online, receipt)) or
+                 _other_observation_candidates(db, (online, receipt)))
+    row = Observation(actor_id=user_id, canonical_staff_id=staff_id, request_key=request_key,
+                      payload_hash=fingerprint, business_date=payload.payment_date, method=payload.method,
+                      amount=payload.amount, issuer_receipt_no=receipt, online_reference=online,
+                      online_key=online_key, receipt_key=receipt_key,
+                      missing_reference_reason=missing_reason, booking_reference=_clean(payload.booking_reference),
+                      folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_mime=payload.photo_mime if photo else None,
+                      photo_sha256=photo_sha, photo_bytes=photo,
+                      status='discrepancy' if duplicate else 'unconfirmed', has_candidate_duplicate=duplicate, revision=1)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        previous = prior()
+        if previous and previous.payload_hash == fingerprint and previous.canonical_staff_id == staff_id:
+            return _serialize(previous)
+        raise HTTPException(409, 'Possible duplicate payment evidence. Ask the owner to review the existing entry.') from None
+    db.refresh(row)
+    return _serialize(row)
+
+
+def list_observations(db, user_id, *, owner=False, status=None, method=None, start=None, end=None, offset=0, limit=50):
+    scope = require_payment_scope(db)
+    query = select(Observation)
+    if owner:
+        policy.reviewer_actor(db, scope, user_id)
+    else:
+        staff_id = policy.staff_actor(db, scope, user_id)
+        query = query.where(Observation.actor_id == user_id, Observation.canonical_staff_id == staff_id)
+    if status:
+        query = query.where(Observation.status == status)
+    if method:
+        query = query.where(Observation.method == method)
+    if start:
+        query = query.where(Observation.business_date >= start)
+    if end:
+        query = query.where(Observation.business_date <= end)
+    return [_serialize(row, owner=owner) for row in db.execute(
+        query.order_by(Observation.business_date.desc(), Observation.id.desc()).offset(offset).limit(limit)).scalars()]
+
+
+def _credit_fields(row, decision):
+    ref = _ref(decision.credit_reference)
+    if not ref or not decision.credit_date or decision.credit_amount != row.amount:
+        raise HTTPException(422, 'Enter the independently verified bank/e-wallet credit reference, date and exact amount.')
+    _validate_date(decision.credit_date)
+    if row.online_reference and row.online_reference.casefold() != ref.casefold():
+        raise HTTPException(409, 'Verified credit reference differs from the reported reference. Flag for review.')
+    return ref
+
+
+def review_observation(db, user_id, observation_id, decision):
+    scope = require_payment_scope(db)
+    reviewer_id = policy.reviewer_actor(db, scope, user_id)
+    row = db.execute(select(Observation).where(Observation.id == observation_id).with_for_update()).scalar_one_or_none()
+    if not row:
+        raise HTTPException(404, 'Payment evidence not found.')
+    if row.actor_id == reviewer_id:
+        raise HTTPException(403, 'The person who submitted cannot confirm their own payment.')
+    if row.revision != decision.expected_revision or row.status in {'received_pending_posting','linked_existing'}:
+        raise HTTPException(409, 'Evidence is already reviewed or changed. Refresh before continuing.')
+    reason = _clean(decision.reason)
+    if not reason:
+        raise HTTPException(422, 'Enter the reason or independent credit evidence.')
+    values = dict(reviewer_id=reviewer_id, reviewed_at=datetime.now(timezone.utc), review_reason=reason,
+                  revision=row.revision+1)
+    if decision.action == 'flag':
+        values['status'] = 'discrepancy'
+        if decision.existing_transaction_id or decision.credit_reference or decision.credit_date or decision.credit_amount:
+            raise HTTPException(422, 'A discrepancy flag does not confirm or link funds.')
+    elif decision.action == 'confirm_online_credit':
+        if decision.existing_transaction_id:
+            raise HTTPException(422, 'Use Link existing payment, not confirmation, for an existing transaction.')
+        ref = _credit_fields(row, decision)
+        if (_reference_candidates(db, (ref, row.issuer_receipt_no)) or
+                _other_observation_candidates(db, (ref, row.issuer_receipt_no), row.id)):
+            raise HTTPException(409, 'Possible existing source payment. Do not confirm twice; review or link the original.')
+        key = _reference_key('credit', decision.credit_date, row.method, ref)
+        values.update(status='received_pending_posting', verified_credit_date=decision.credit_date,
+                      verified_credit_reference=ref, verified_credit_key=key)
+    elif decision.action == 'link_existing':
+        ref = _credit_fields(row, decision)
+        tx = db.get(MoneyTransaction, decision.existing_transaction_id) if decision.existing_transaction_id else None
+        if not tx or tx.direction != 'in' or tx.status not in {'posted','approved'} or tx.is_reversed:
+            raise HTTPException(422, 'Select an existing, unreversed incoming payment.')
+        if (not tx.reference_no or tx.reference_no.strip().casefold() != ref.casefold()
+                or tx.transaction_date != decision.credit_date.isoformat()
+                or (tx.payment_method or '').strip().lower() != row.method
+                or Decimal(str(tx.amount)) != row.amount):
+            raise HTTPException(409, 'Existing payment does not match the verified reference, date, method and amount.')
+        values.update(status='linked_existing', existing_transaction_id=tx.id,
+                      verified_credit_date=decision.credit_date, verified_credit_reference=ref,
+                      verified_credit_key=_reference_key('credit', decision.credit_date, row.method, ref))
+    else:
+        raise HTTPException(422, 'Unknown review action.')
+    # Conditional UPDATE also protects SQLite tests; PostgreSQL row lock serializes decisions.
+    try:
+        count = db.execute(update(Observation).where(
+            Observation.id == observation_id, Observation.revision == row.revision,
+            Observation.status.in_(['unconfirmed','discrepancy'])).values(**values)).rowcount
+        if count != 1:
+            db.rollback()
+            raise HTTPException(409, 'Payment evidence changed. Refresh before reviewing.')
+        db.add(ReceptionPaymentDecision(observation_id=row.id,revision=values['revision'],
+            reviewer_id=reviewer_id,action=decision.action,reason=reason,
+            credit_date=values.get('verified_credit_date'),credit_reference=values.get('verified_credit_reference'),
+            credit_amount=decision.credit_amount if decision.action != 'flag' else None,
+            existing_transaction_id=values.get('existing_transaction_id')))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, 'That bank credit or source payment is already linked to other evidence.') from None
+    db.refresh(row)
+    return _serialize(row, owner=True)
+
+
+def photo_for_actor(db, user_id, observation_id, *, owner=False):
+    scope = require_payment_scope(db)
+    if owner:
+        policy.reviewer_actor(db, scope, user_id)
+        row = db.get(Observation, observation_id)
+    else:
+        staff_id = policy.staff_actor(db, scope, user_id)
+        row = db.execute(select(Observation).where(
+            Observation.id == observation_id, Observation.actor_id == user_id,
+            Observation.canonical_staff_id == staff_id)).scalar_one_or_none()
+    if not row or not row.photo_mime or not row.photo_bytes:
+        raise HTTPException(404, 'Receipt photo unavailable.')
+    return row.photo_bytes, row.photo_mime
+
+
+def owner_detail(db,user_id,observation_id):
+    scope=require_payment_scope(db)
+    policy.reviewer_actor(db,scope,user_id)
+    row=db.get(Observation,observation_id)
+    if not row:
+        raise HTTPException(404,'Payment evidence not found.')
+    result=_serialize(row,owner=True)
+    history=db.execute(select(ReceptionPaymentDecision).where(
+        ReceptionPaymentDecision.observation_id==row.id).order_by(ReceptionPaymentDecision.revision)).scalars()
+    result['review_history']=[dict(revision=x.revision,reviewer_id=x.reviewer_id,action=x.action,reason=x.reason,
+        credit_date=x.credit_date.isoformat() if x.credit_date else None,credit_reference=x.credit_reference,
+        credit_amount=str(x.credit_amount) if x.credit_amount is not None else None,
+        existing_transaction_id=x.existing_transaction_id,created_at=x.created_at.isoformat()) for x in history]
+    return result
