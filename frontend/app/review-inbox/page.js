@@ -98,6 +98,7 @@ export default function ReviewInboxPage() {
     }).catch((err) => {
       if (!active) return;
       setItems([]);
+      setSummary(null);
       setPageInfo((prev) => ({ ...prev, total: 0, total_pages: 0, has_next: false, has_previous: false }));
       setError(err.message || 'Failed to load Review Inbox.');
     }).finally(() => {
@@ -118,6 +119,7 @@ export default function ReviewInboxPage() {
   const dirty = Object.keys(filters).some((key) => filters[key] !== appliedFilters[key]);
 
   const counts = summary?.by_status || {};
+  const summaryAvailable = Number.isInteger(summary?.needs_review) && summary?.by_status && !Array.isArray(summary.by_status);
   const isCashReview = ['cash_in', 'cash_out', 'settlement'].includes(selected?.financial_effect);
   const eligibleAccounts = accounts.filter((account) => eligibleMonetaryAccount(account, selected?.currency));
   const selectedAccountValid = eligibleAccounts.some((account) => Number(account.id) === Number(selected?.proposed_account_id));
@@ -196,18 +198,17 @@ export default function ReviewInboxPage() {
           <div className="eyebrow">Integration review</div>
           <h1>Review Inbox</h1>
           <p className="muted">
-            Review each external financial event once. Cash items enter Cash & Treasury; non-cash items become journals,
-            payables, receivables, folio links, or accounting references.
+            Review each external financial event once.
           </p>
         </div>
         <button type="button" onClick={refreshInbox} disabled={loading}>Refresh inbox</button>
       </section>
 
-      <section className="metric-grid">
-        <div className="metric-card"><span>Needs review</span><strong>{summary?.needs_review || 0}</strong></div>
-        <div className="metric-card"><span>Accepted</span><strong>{counts.accepted || 0}</strong></div>
-        <div className="metric-card"><span>Failed validation</span><strong>{counts.validation_failed || 0}</strong></div>
-        <div className="metric-card"><span>Rejected</span><strong>{counts.rejected || 0}</strong></div>
+      <section className="metric-grid review-metric-grid" aria-label="Review event counts">
+        <div className="metric-card"><span>Needs review</span><strong>{summaryAvailable ? summary.needs_review : '—'}</strong></div>
+        <div className="metric-card"><span>Accepted</span><strong>{summaryAvailable ? (counts.accepted ?? 0) : '—'}</strong></div>
+        <div className="metric-card"><span>Failed validation</span><strong>{summaryAvailable ? (counts.validation_failed ?? 0) : '—'}</strong></div>
+        <div className="metric-card"><span>Rejected</span><strong>{summaryAvailable ? (counts.rejected ?? 0) : '—'}</strong></div>
       </section>
 
       {summary?.by_source && Object.keys(summary.by_source).length > 0 && (
