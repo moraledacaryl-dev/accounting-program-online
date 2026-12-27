@@ -28,7 +28,9 @@ def context(monkeypatch):
     with Session(engine) as db:
         drawer=FinancialAccount(code='TEST-RECEPTION',name='Fictional drawer',account_type='cash_drawer',
             currency='PHP',is_active=True,requires_daily_reconciliation=True,requires_physical_count=True)
-        db.add(drawer)
+        db.add_all([drawer,
+            FinancialAccount(id=501,code='TEST-GCASH',name='Fictional GCash',account_type='ewallet',subtype='gcash',currency='PHP',is_active=True,requires_physical_count=False,current_balance=99999),
+            FinancialAccount(id=502,code='TEST-BANK',name='Fictional bank',account_type='bank',currency='PHP',is_active=True,requires_physical_count=False)])
         for uid,role in [(11,'front_desk'),(12,'owner'),(13,'admin'),(14,'front_desk'),(15,'front_desk')]:
             db.add(UserFixture(uid,role))
         for sid in ('101','102'):
@@ -42,6 +44,7 @@ def context(monkeypatch):
         monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_STAFF_USER_LINKS_JSON','{"11":"101","14":"102"}')
         monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_REVIEWER_IDS_JSON','["12"]')
         monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED','true')
+        monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"501":"TEST-GCASH","502":"TEST-BANK"}')
         monkeypatch.setattr(svc,'business_today',lambda:'2026-12-27')
         monkeypatch.setattr(svc,'scan_quarantined_file',lambda _path:None) # fictional test fixture, not production
         yield db,drawer
@@ -64,7 +67,7 @@ def payload(**kw):
 
 def decision(**kw):
     raw=dict(expected_revision=1,action='confirm_online_credit',reason='Owner checked fictional GCash statement',
-             credit_date=date(2026,12,26),credit_amount=Decimal('250.25'),credit_reference='G-TEST-01')
+             credit_date=date(2026,12,26),credit_amount=Decimal('250.25'),credit_reference='G-TEST-01',receiving_account_id=501)
     raw.update(kw)
     return svc.DecisionInput(**raw)
 
@@ -141,11 +144,13 @@ def test_owner_independent_credit_confirmation_history_and_no_posting(context):
     reject(422,lambda:svc.review_observation(db,12,r['id'],decision(credit_amount=Decimal('250.00'))))
     reject(409,lambda:svc.review_observation(db,12,r['id'],decision(credit_reference='OTHER-REF')))
     flagged=svc.review_observation(db,12,r['id'],decision(action='flag',reason='Not yet visible',
-        credit_date=None,credit_amount=None,credit_reference=None))
+        credit_date=None,credit_amount=None,credit_reference=None,receiving_account_id=None))
     assert flagged['status']=='discrepancy' and flagged['revision']==2
     reject(409,lambda:svc.review_observation(db,12,r['id'],decision()))
     confirmed=svc.review_observation(db,12,r['id'],decision(expected_revision=2))
     assert confirmed['status']=='received_pending_posting' and confirmed['reviewer_id']==12
+    assert confirmed['receiving_account_id']==501 and confirmed['receiving_account_code']=='TEST-GCASH'
+    assert 'receiving_account_id' not in svc.list_observations(db,11)[0]
     d=svc.owner_detail(db,12,r['id'])
     assert [x['action'] for x in d['review_history']]==['flag','confirm_online_credit']
     assert all(x['reviewer_id']==12 for x in d['review_history'])
@@ -155,10 +160,10 @@ def test_owner_independent_credit_confirmation_history_and_no_posting(context):
 
 def test_existing_source_exact_reference_holds_and_only_exact_link(context):
     db,drawer=context
-    original=MoneyTransaction(direction='in',financial_account_id=drawer.id,amount=250.25,
+    original=MoneyTransaction(direction='in',financial_account_id=501,amount=250.25,
         module='rooms',transaction_date='2026-12-26',payment_method='gcash',reference_no='G-TEST-01',
         status='posted',external_source='beds24',external_id='FICTIONAL-TEST-001')
-    same_amount=MoneyTransaction(direction='in',financial_account_id=drawer.id,amount=250.25,
+    same_amount=MoneyTransaction(direction='in',financial_account_id=501,amount=250.25,
         transaction_date='2026-12-26',payment_method='gcash',reference_no='OTHER-SAME-AMOUNT',status='posted')
     db.add_all([original,same_amount]);db.commit()
     r=svc.submit_observation(db,11,payload())
@@ -195,10 +200,57 @@ def test_http_contract_uses_authenticated_actor_and_scoped_queue(context):
         resp=c.post(path+'/submit',json=p)
         assert resp.status_code==200 and resp.headers['cache-control']=='no-store, private'
         assert c.get(path+'/owner').status_code==403
+        assert c.get(path+'/owner/destinations').status_code==403
         assert c.get(path+'/own').json()[0]['status']=='unconfirmed'
         actor['id']=14
         assert c.get(path+'/own').json()==[]
         actor['id']=12
         assert c.get(path+'/owner?status=unconfirmed&method=gcash').json()[0]['actor_id']==11
+        dest=c.get(path+'/owner/destinations').json()
+        assert len(dest)==2 and all(set(x)=={'id','code','name','method'} for x in dest)
         assert c.get(path+'/own').status_code==403
         assert c.post(path+'/owner/'+str(resp.json()['id'])+'/review',json=decision().model_dump(mode='json')).json()['status']=='received_pending_posting'
+
+
+def test_exact_destination_and_optional_historical_receipt(context,monkeypatch):
+    db,_=context
+    staff=svc.submit_observation(db,11,payload(issuer_receipt_no=None))
+    assert staff['issuer_receipt_no'] is None
+    assert 'receiving_account_id' not in staff and 'receiving_account_code' not in staff
+    reject(403,lambda:svc.owner_destinations(db,11))
+    options=svc.owner_destinations(db,12)
+    assert {x['id'] for x in options}=={501,502}
+    assert all(set(x)=={'id','code','name','method'} for x in options)
+    reject(422,lambda:svc.review_observation(db,12,staff['id'],decision(receiving_account_id=None)))
+    reject(422,lambda:svc.review_observation(db,12,staff['id'],decision(receiving_account_id=502)))
+    reject(422,lambda:svc.review_observation(db,12,staff['id'],decision(receiving_account_id=9999)))
+    db.get(FinancialAccount,501).is_active=False
+    db.commit()
+    reject(503,lambda:svc.owner_destinations(db,12))
+    db.get(FinancialAccount,501).is_active=True;db.commit()
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"501":"WRONG-CODE"}')
+    reject(503,lambda:svc.owner_destinations(db,12))
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"501":"TEST-GCASH","502":"TEST-BANK"}')
+    linked=svc.review_observation(db,12,staff['id'],decision())
+    assert linked['receiving_account_code']=='TEST-GCASH'
+    assert svc.owner_detail(db,12,staff['id'])['review_history'][0]['receiving_account_id']==501
+
+
+def test_short_reference_across_providers_is_held_not_autoconfirmed(context):
+    db,_=context
+    first=svc.submit_observation(db,11,payload(issuer_receipt_no=None,online_reference='12-34'))
+    second=svc.submit_observation(db,14,payload(payment_date=date(2026,12,25),method='bank_transfer',
+        issuer_receipt_no=None,online_reference='1234'))
+    assert second['status']=='discrepancy'
+    reject(409,lambda:svc.review_observation(db,12,first['id'],decision(credit_reference='1234')))
+    reject(409,lambda:svc.review_observation(db,12,second['id'],decision(credit_reference='1234',
+        credit_date=date(2026,12,25),receiving_account_id=502)))
+
+
+def test_existing_payment_must_use_verified_receiving_account(context):
+    db,_=context
+    original=MoneyTransaction(direction='in',financial_account_id=502,amount=250.25,
+        module='rooms',transaction_date='2026-12-26',payment_method='gcash',reference_no='G-TEST-01',status='posted')
+    db.add(original);db.commit()
+    r=svc.submit_observation(db,11,payload())
+    reject(409,lambda:svc.review_observation(db,12,r['id'],decision(action='link_existing',existing_transaction_id=original.id)))

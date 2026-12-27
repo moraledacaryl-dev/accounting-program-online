@@ -116,8 +116,14 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
         c.execute("INSERT INTO bookings(id,guest_name,room_name,channel,status,check_in,check_out,gross_amount,deposit_amount,breakfast_included) VALUES (1,'Fixture','101','Walk-in','checked_in','2026-12-24','2026-12-25',3500,500,2)")
         c.execute("INSERT INTO room_breakfast_logs(id,breakfast_no,booking_id,meal_date,quantity,charged_amount,charge_to_room,cogs_amount) VALUES (1,'BF-HIST',1,'2026-12-24',2,200,1,100)")
         before=(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
+    migrate('0020_breakfast_preselection')
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='reception_payment_observations'").fetchone()[0]==0
     migrate('head')
     with sqlite3.connect(path) as c:
+        assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
+        assert c.execute('SELECT COUNT(*) FROM reception_payment_observations').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM reception_payment_decisions').fetchone()[0]==0
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
         assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0021_reception_payment_evidence'
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'))

@@ -21,6 +21,8 @@ def upgrade():
         sa.Column('amount', sa.Numeric(16, 2), nullable=False),
         sa.Column('issuer_receipt_no', sa.String(120)),
         sa.Column('online_reference', sa.String(120)),
+        sa.Column('normalized_online_reference',sa.String(120)),
+        sa.Column('normalized_receipt_no',sa.String(120)),
         sa.Column('online_key', sa.String(64), unique=True),
         sa.Column('receipt_key', sa.String(64), unique=True),
         sa.Column('missing_reference_reason', sa.Text()),
@@ -38,14 +40,18 @@ def upgrade():
         sa.Column('review_reason', sa.Text()),
         sa.Column('verified_credit_date', sa.Date()),
         sa.Column('verified_credit_reference', sa.String(120)),
+        sa.Column('normalized_credit_reference',sa.String(120)),
+        sa.Column('verified_receiving_account_id',sa.Integer(),sa.ForeignKey('financial_accounts.id')),
+        sa.Column('verified_receiving_account_code',sa.String(80)),
         sa.Column('verified_credit_key', sa.String(64), unique=True),
         sa.Column('existing_transaction_id', sa.Integer(), sa.ForeignKey('money_transactions.id'), unique=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.UniqueConstraint('actor_id','request_key',name='uq_reception_payment_request'),
         sa.CheckConstraint("amount > 0",name='ck_reception_payment_positive'),
         sa.CheckConstraint("method IN ('bank_transfer','gcash')",name='ck_reception_payment_online_only'),
-        sa.CheckConstraint("status IN ('unconfirmed','discrepancy','received_pending_posting','linked_existing')",name='ck_reception_payment_status'))
-    for key in ('actor_id','business_date','photo_sha256','status'):
+        sa.CheckConstraint("status IN ('unconfirmed','discrepancy','received_pending_posting','linked_existing')",name='ck_reception_payment_status'),
+        sa.CheckConstraint("status NOT IN ('received_pending_posting','linked_existing') OR (verified_receiving_account_id IS NOT NULL AND verified_receiving_account_code IS NOT NULL AND verified_credit_key IS NOT NULL)",name='ck_reception_verified_destination'))
+    for key in ('actor_id','business_date','photo_sha256','status','normalized_online_reference','normalized_receipt_no','normalized_credit_reference'):
         op.create_index('ix_reception_payment_observations_'+key,'reception_payment_observations',[key],unique=(key=='photo_sha256'))
 
     op.create_table('reception_payment_decisions',
@@ -57,6 +63,8 @@ def upgrade():
         sa.Column('reason',sa.Text(),nullable=False),
         sa.Column('credit_date',sa.Date()),
         sa.Column('credit_reference',sa.String(120)),
+        sa.Column('receiving_account_id',sa.Integer(),sa.ForeignKey('financial_accounts.id')),
+        sa.Column('receiving_account_code',sa.String(80)),
         sa.Column('credit_amount',sa.Numeric(16,2)),
         sa.Column('existing_transaction_id',sa.Integer(),sa.ForeignKey('money_transactions.id')),
         sa.Column('created_at',sa.DateTime(timezone=True),server_default=sa.func.now(),nullable=False),

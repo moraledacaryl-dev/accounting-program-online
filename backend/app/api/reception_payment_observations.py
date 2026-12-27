@@ -42,6 +42,12 @@ def owner(response: Response,status: Status | None=None, method: Method | None=N
     return service.list_observations(db,user.id,owner=True,status=status,method=method,start=start,end=end,offset=offset,limit=limit)
 
 
+@router.get('/owner/destinations')
+def destinations(response: Response,db: Session=Depends(get_db),user=Depends(get_current_user)):
+    private(response)
+    return service.owner_destinations(db,user.id)
+
+
 @router.get('/owner/{observation_id}')
 def detail(observation_id: int,response: Response,db: Session=Depends(get_db),user=Depends(get_current_user)):
     private(response)

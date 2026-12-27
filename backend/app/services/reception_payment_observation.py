@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.business_clock import business_today
 from app.models.entities import (
     BookingFolioLine, EventPayment, IntegrationReviewItem, ExternalEmployeeReference,
-    MoneyTransaction, Record, RecordSettlement, AccountTransfer,
+    MoneyTransaction, Record, RecordSettlement, AccountTransfer, FinancialAccount,
 )
 from app.models.reception_payment import ReceptionPaymentObservation as Observation, ReceptionPaymentDecision
 from app.services import reception_daily_scope as policy
@@ -56,13 +56,52 @@ class DecisionInput(BaseModel):
     credit_date: date | None = None
     credit_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     credit_reference: str | None = Field(default=None, max_length=120)
+    receiving_account_id: int | None = Field(default=None, gt=0)
     existing_transaction_id: int | None = Field(default=None, gt=0)
+
+
+def _destinations(db,*,lock=False):
+    """Exact owner-configured online accounts, deliberately no balance fields."""
+    try:
+        raw=os.getenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','')
+        if not 1<=len(raw)<=4096:
+            raise ValueError()
+        configured=json.loads(raw,object_pairs_hook=policy._unique_pairs)
+        if not isinstance(configured,dict) or not 1<=len(configured)<=20:
+            raise ValueError()
+        mapping={policy._identifier(k):v for k,v in configured.items()}
+        if not all(isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}',v) for v in mapping.values()):
+            raise ValueError()
+    except (ValueError,TypeError,OverflowError,HTTPException):
+        raise HTTPException(503,'Reception payment evidence unavailable.') from None
+    q=select(FinancialAccount.id,FinancialAccount.code,FinancialAccount.name,
+        FinancialAccount.account_type,FinancialAccount.subtype,FinancialAccount.currency,
+        FinancialAccount.is_active,FinancialAccount.requires_physical_count
+    ).where(FinancialAccount.id.in_(mapping)).order_by(FinancialAccount.id)
+    rows=db.execute(q.with_for_update() if lock else q).all()
+    if len(rows)!=len(mapping):
+        raise HTTPException(503,'Reception payment evidence unavailable.')
+    result={}
+    for row in rows:
+        method='bank_transfer' if row.account_type=='bank' else 'gcash' if row.account_type=='ewallet' and (row.subtype or '').lower()=='gcash' else None
+        if row.code!=mapping[row.id] or not row.is_active or row.currency!='PHP' or row.requires_physical_count or not method:
+            raise HTTPException(503,'Reception payment evidence unavailable.')
+        result[row.id]=dict(id=row.id,code=row.code,name=row.name,method=method)
+    return result
+
+
+def owner_destinations(db,user_id):
+    scope=require_payment_scope(db)
+    policy.reviewer_actor(db,scope,user_id)
+    return list(_destinations(db).values())
 
 
 def require_payment_scope(db):
     if os.getenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED', '').lower() != 'true':
         raise HTTPException(404, 'Reception payment evidence unavailable.')
-    return policy.require_scope(db)
+    scope=policy.require_scope(db)
+    _destinations(db)
+    return scope
 
 
 def _clean(value):
@@ -71,8 +110,10 @@ def _clean(value):
 
 def _ref(value):
     value = _clean(value)
-    if value and (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,119}', value)):
+    if value and (not re.fullmatch(r'[A-Za-z0-9#][A-Za-z0-9 #._:/-]{0,119}', value)):
         raise HTTPException(422, 'Enter the actual receipt or payment reference as shown.')
+    if value and not _normalized_ref(value):
+        raise HTTPException(422,'Enter the actual reference.')
     return value
 
 
@@ -80,8 +121,18 @@ def _key(*pieces):
     return hashlib.sha256(json.dumps(pieces, separators=(',', ':')).encode()).hexdigest()
 
 
+def _normalized_ref(value):
+    return re.sub(r'[^A-Za-z0-9]','',value).upper() if value else None
+
+
+def _credit_key(ref):
+    # Conservative cross-provider identity. Identical short refs can be real but
+    # require separate owner investigation; never auto-confirm them twice.
+    return _key('verified_credit',_normalized_ref(ref))
+
+
 def _reference_key(kind, day, method, ref):
-    return _key(kind, day.isoformat(), method, ref.casefold()) if ref else None
+    return _key(kind, day.isoformat(), method, _normalized_ref(ref)) if ref else None
 
 
 def _validate_date(day):
@@ -111,9 +162,16 @@ def _photo(payload):
     return data, hashlib.sha256(data).hexdigest()
 
 
+def _normalized_column(col):
+    for separator in (' ','#','.','_',';',':','/','-'):
+        col=func.replace(col,separator,'')
+    return func.upper(col)
+
+
 def _reference_candidates(db, refs):
     """Conservative holds, never automatic payment matching (no amount criterion)."""
     refs = {v.casefold() for v in refs if v}
+    normalized={_normalized_ref(v) for v in refs}
     if not refs:
         return False
     for model, col in (
@@ -126,7 +184,7 @@ def _reference_candidates(db, refs):
         (IntegrationReviewItem, IntegrationReviewItem.source_event_id),
         (IntegrationReviewItem, IntegrationReviewItem.source_entity_id),
     ):
-        if db.execute(select(model.id).where(func.lower(func.trim(col)).in_(refs)).limit(1)).first():
+        if db.execute(select(model.id).where(_normalized_column(col).in_(normalized)).limit(1)).first():
             return True
     # Exact quoted values can occur in source payloads before a ledger record exists.
     # False-positive holds are acceptable; this does not inspect or expose payloads.
@@ -139,13 +197,13 @@ def _reference_candidates(db, refs):
 
 
 def _other_observation_candidates(db, refs, exclude_id=None):
-    refs = {v.casefold() for v in refs if v}
+    refs = {_normalized_ref(v) for v in refs if v}
     if not refs:
         return False
     q = select(Observation.id).where(or_(
-        func.lower(func.trim(Observation.online_reference)).in_(refs),
-        func.lower(func.trim(Observation.issuer_receipt_no)).in_(refs),
-        func.lower(func.trim(Observation.verified_credit_reference)).in_(refs),
+        Observation.normalized_online_reference.in_(refs),
+        Observation.normalized_receipt_no.in_(refs),
+        Observation.normalized_credit_reference.in_(refs),
     ))
     if exclude_id is not None:
         q = q.where(Observation.id != exclude_id)
@@ -166,6 +224,7 @@ def _serialize(row, *, owner=False):
                       review_reason=row.review_reason,
                       verified_credit_date=row.verified_credit_date.isoformat() if row.verified_credit_date else None,
                       verified_credit_reference=row.verified_credit_reference,
+                      receiving_account_id=row.verified_receiving_account_id,receiving_account_code=row.verified_receiving_account_code,
                       existing_transaction_id=row.existing_transaction_id)
     return result
 
@@ -213,6 +272,7 @@ def submit_observation(db, user_id, payload):
                       payload_hash=fingerprint, business_date=payload.payment_date, method=payload.method,
                       amount=payload.amount, issuer_receipt_no=receipt, online_reference=online,
                       online_key=online_key, receipt_key=receipt_key,
+                      normalized_online_reference=_normalized_ref(online),normalized_receipt_no=_normalized_ref(receipt),
                       missing_reference_reason=missing_reason, booking_reference=_clean(payload.booking_reference),
                       folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_mime=payload.photo_mime if photo else None,
                       photo_sha256=photo_sha, photo_bytes=photo,
@@ -250,14 +310,17 @@ def list_observations(db, user_id, *, owner=False, status=None, method=None, sta
         query.order_by(Observation.business_date.desc(), Observation.id.desc()).offset(offset).limit(limit)).scalars()]
 
 
-def _credit_fields(row, decision):
+def _credit_fields(db,row, decision):
     ref = _ref(decision.credit_reference)
     if not ref or not decision.credit_date or decision.credit_amount != row.amount:
         raise HTTPException(422, 'Enter the independently verified bank/e-wallet credit reference, date and exact amount.')
     _validate_date(decision.credit_date)
-    if row.online_reference and row.online_reference.casefold() != ref.casefold():
+    if row.online_reference and _normalized_ref(row.online_reference) != _normalized_ref(ref):
         raise HTTPException(409, 'Verified credit reference differs from the reported reference. Flag for review.')
-    return ref
+    destination=_destinations(db,lock=True).get(decision.receiving_account_id)
+    if not destination or destination['method']!=row.method:
+        raise HTTPException(422,'Choose an eligible receiving account for this payment method.')
+    return ref,destination
 
 
 def review_observation(db, user_id, observation_id, decision):
@@ -277,31 +340,34 @@ def review_observation(db, user_id, observation_id, decision):
                   revision=row.revision+1)
     if decision.action == 'flag':
         values['status'] = 'discrepancy'
-        if decision.existing_transaction_id or decision.credit_reference or decision.credit_date or decision.credit_amount:
+        if decision.existing_transaction_id or decision.credit_reference or decision.credit_date or decision.credit_amount or decision.receiving_account_id:
             raise HTTPException(422, 'A discrepancy flag does not confirm or link funds.')
     elif decision.action == 'confirm_online_credit':
         if decision.existing_transaction_id:
             raise HTTPException(422, 'Use Link existing payment, not confirmation, for an existing transaction.')
-        ref = _credit_fields(row, decision)
+        ref,destination = _credit_fields(db,row, decision)
         if (_reference_candidates(db, (ref, row.issuer_receipt_no)) or
                 _other_observation_candidates(db, (ref, row.issuer_receipt_no), row.id)):
             raise HTTPException(409, 'Possible existing source payment. Do not confirm twice; review or link the original.')
-        key = _reference_key('credit', decision.credit_date, row.method, ref)
+        key = _credit_key(ref)
         values.update(status='received_pending_posting', verified_credit_date=decision.credit_date,
-                      verified_credit_reference=ref, verified_credit_key=key)
+                      verified_credit_reference=ref, normalized_credit_reference=_normalized_ref(ref), verified_credit_key=key,
+                      verified_receiving_account_id=destination['id'],verified_receiving_account_code=destination['code'])
     elif decision.action == 'link_existing':
-        ref = _credit_fields(row, decision)
+        ref,destination = _credit_fields(db,row, decision)
         tx = db.get(MoneyTransaction, decision.existing_transaction_id) if decision.existing_transaction_id else None
         if not tx or tx.direction != 'in' or tx.status not in {'posted','approved'} or tx.is_reversed:
             raise HTTPException(422, 'Select an existing, unreversed incoming payment.')
-        if (not tx.reference_no or tx.reference_no.strip().casefold() != ref.casefold()
+        if (not tx.reference_no or _normalized_ref(tx.reference_no) != _normalized_ref(ref)
+                or tx.financial_account_id != destination['id']
                 or tx.transaction_date != decision.credit_date.isoformat()
                 or (tx.payment_method or '').strip().lower() != row.method
                 or Decimal(str(tx.amount)) != row.amount):
             raise HTTPException(409, 'Existing payment does not match the verified reference, date, method and amount.')
         values.update(status='linked_existing', existing_transaction_id=tx.id,
                       verified_credit_date=decision.credit_date, verified_credit_reference=ref,
-                      verified_credit_key=_reference_key('credit', decision.credit_date, row.method, ref))
+                      normalized_credit_reference=_normalized_ref(ref),verified_credit_key=_credit_key(ref),
+                      verified_receiving_account_id=destination['id'],verified_receiving_account_code=destination['code'])
     else:
         raise HTTPException(422, 'Unknown review action.')
     # Conditional UPDATE also protects SQLite tests; PostgreSQL row lock serializes decisions.
@@ -315,6 +381,7 @@ def review_observation(db, user_id, observation_id, decision):
         db.add(ReceptionPaymentDecision(observation_id=row.id,revision=values['revision'],
             reviewer_id=reviewer_id,action=decision.action,reason=reason,
             credit_date=values.get('verified_credit_date'),credit_reference=values.get('verified_credit_reference'),
+            receiving_account_id=values.get('verified_receiving_account_id'),receiving_account_code=values.get('verified_receiving_account_code'),
             credit_amount=decision.credit_amount if decision.action != 'flag' else None,
             existing_transaction_id=values.get('existing_transaction_id')))
         db.commit()
@@ -349,14 +416,15 @@ def owner_detail(db,user_id,observation_id):
     result=_serialize(row,owner=True)
     history=db.execute(select(ReceptionPaymentDecision).where(
         ReceptionPaymentDecision.observation_id==row.id).order_by(ReceptionPaymentDecision.revision)).scalars()
-    refs={x.casefold() for x in (row.online_reference,row.verified_credit_reference) if x}
+    refs={_normalized_ref(x) for x in (row.online_reference,row.verified_credit_reference) if x}
     candidates=db.execute(select(MoneyTransaction).where(
-        MoneyTransaction.direction=='in',func.lower(func.trim(MoneyTransaction.reference_no)).in_(refs))
+        MoneyTransaction.direction=='in',_normalized_column(MoneyTransaction.reference_no).in_(refs))
         .order_by(MoneyTransaction.id.desc()).limit(25)).scalars() if refs else []
     result['existing_payment_candidates']=[dict(id=x.id,reference=x.reference_no,payment_date=x.transaction_date,
         amount=str(x.amount),method=x.payment_method,status=x.status,source=x.external_source) for x in candidates]
     result['review_history']=[dict(revision=x.revision,reviewer_id=x.reviewer_id,action=x.action,reason=x.reason,
         credit_date=x.credit_date.isoformat() if x.credit_date else None,credit_reference=x.credit_reference,
         credit_amount=str(x.credit_amount) if x.credit_amount is not None else None,
+        receiving_account_id=x.receiving_account_id,receiving_account_code=x.receiving_account_code,
         existing_transaction_id=x.existing_transaction_id,created_at=x.created_at.isoformat()) for x in history]
     return result
