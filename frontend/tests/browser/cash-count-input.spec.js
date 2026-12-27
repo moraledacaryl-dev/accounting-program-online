@@ -21,10 +21,10 @@ test('cash close retains observed values and distinguishes current balance from 
  const drawer=page.locator('.workspace-drawer');
  await drawer.getByLabel('Counted Amount',{exact:true}).fill('4980');
  await drawer.getByLabel('Notes',{exact:true}).fill('Observed amount from the physical count.');
- await expect(drawer.getByText(/Current book balance: P5,000.00/)).toBeVisible();
+ await expect(drawer.getByText(/Current book balance: ₱5,000.00/)).toBeVisible();
  await drawer.getByRole('combobox',{name:/^Account\b/}).selectOption('102');
  await expect(drawer.getByRole('heading',{name:'Practice Bank Close',exact:true})).toBeVisible();
- await expect(drawer.getByText(/Current book balance: P10,000.00/)).toBeVisible();
+ await expect(drawer.getByText(/Current book balance: ₱10,000.00/)).toBeVisible();
  await drawer.getByLabel('Date',{exact:true}).fill('2026-10-31');
  await expect(drawer.getByText(/Short |Expected:|Opening:/)).toHaveCount(0);
  await drawer.getByRole('button',{name:'Save Count',exact:true}).click();
