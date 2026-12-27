@@ -49,7 +49,9 @@ for(const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:8
     const drawer=page.getByRole('dialog',{name:'Record payment'});
     await expect(drawer.getByLabel('Receipt number',{exact:true})).toBeVisible();
     await expect(drawer.getByLabel('Online reference',{exact:true})).toBeVisible();
-    await expect(drawer.getByRole('option',{name:'Cash (not available yet)'})).toBeDisabled();
+    const cashOption=drawer.getByRole('option',{name:'Cash (not available yet)'});
+    await expect(cashOption).toHaveAttribute('disabled','');
+    expect(await cashOption.evaluate(option=>option.disabled)).toBe(true);
     await drawer.getByLabel('Payment source',{exact:true}).selectOption('pos');
     await expect(drawer.getByRole('link',{name:'Open POS'})).toBeVisible();
     await expect(drawer.getByRole('button',{name:'Save for review'})).toBeDisabled();
@@ -97,13 +99,14 @@ test('exact owner confirmation uses independent credit evidence, not staff amoun
   await expect(drawer.getByLabel('Actual credit reference',{exact:true})).toHaveValue('');
   await expect(drawer.getByLabel('Actual credit date',{exact:true})).toHaveValue('');
   await expect(drawer.getByLabel('Actual credit amount',{exact:true})).toHaveValue('');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   await drawer.getByLabel('Actual credit reference',{exact:true}).fill(demo.online_reference);
   await drawer.getByLabel('Actual credit amount',{exact:true}).fill(demo.amount);
   await drawer.getByLabel('Actual credit date',{exact:true}).fill(demo.payment_date);
   await drawer.getByLabel('Review reason',{exact:true}).fill('Fictional bank evidence independently checked');
   await drawer.getByRole('button',{name:'Save review',exact:true}).click();
   await expect(page.getByText('Credit confirmed; accounting posting is still pending.',{exact:true})).toBeVisible();
-  await expect(page.getByText('Received • posting pending',{exact:true})).toBeVisible();
+  await expect(page.locator('tbody').getByText('Received • posting pending',{exact:true})).toBeVisible();
   expect(f.submitted[0]).toEqual({expected_revision:1,action:'confirm_online_credit',reason:'Fictional bank evidence independently checked',credit_date:demo.payment_date,credit_amount:demo.amount,credit_reference:demo.online_reference,existing_transaction_id:null});
 });
 
@@ -114,6 +117,7 @@ for(const role of ['front_desk','owner','admin']){
     await expect(page.getByText('This work area is unavailable for your account.',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Record payment'})).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Review',exact:true})).toHaveCount(0);
+    await expect(page.locator('.sidebar a[href="/reception-payments"]')).toHaveCount(0);
     await expect(page.getByText(demo.online_reference,{exact:true})).toHaveCount(0);
     expect(f.submitted).toEqual([]);
   });

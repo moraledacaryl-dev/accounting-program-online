@@ -40,8 +40,10 @@ for (const [group, routes] of Object.entries(routeGroups)) for (const route of r
 test('inventory includes every static and dynamic page source', () => {
   const root = path.resolve(__dirname, '../../app');
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
-  // Authentication screens intentionally have no sidebar and are audited separately.
-  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password'];
+  // Authentication routes and the deliberately undistributed exact named-scope
+  // payment evidence candidate are audited in dedicated browser tests. The latter
+  // must not gain a generic sidebar permission just to satisfy navigation inventory.
+  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/reception-payments'];
   for (const route of sourceRoutes) {
     if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);

@@ -195,7 +195,7 @@ export default function ReceptionPaymentsPage(){
         <div className="form-grid">
           <label>Payment date<input aria-label="Payment date" type="date" value={form.payment_date} required onChange={e=>setField('payment_date',e.target.value)}/></label>
           <label>Amount (PHP)<input aria-label="Amount (PHP)" type="number" min="0.01" step="0.01" value={form.amount} required onChange={e=>setField('amount',e.target.value)}/></label>
-          <label>Method<select aria-label="Payment method" value={form.method} onChange={e=>setField('method',e.target.value)}><option value="gcash">GCash</option><option value="bank_transfer">Bank transfer</option><option disabled>Cash (not available yet)</option></select></label>
+          <label>Method<select aria-label="Payment method" value={form.method} onChange={e=>setField('method',e.target.value)}><option value="gcash">GCash</option><option value="bank_transfer">Bank transfer</option><option value="cash" disabled aria-disabled="true">Cash (not available yet)</option></select></label>
           <label>Receipt number (if issued)<input aria-label="Receipt number" maxLength={120} value={form.issuer_receipt_no} onChange={e=>setField('issuer_receipt_no',e.target.value)}/></label>
           <label>Online reference<input aria-label="Online reference" maxLength={120} value={form.online_reference} onChange={e=>setField('online_reference',e.target.value)}/></label>
           <label>Booking reference (if applicable)<input aria-label="Booking reference" maxLength={120} value={form.booking_reference} onChange={e=>setField('booking_reference',e.target.value)}/></label>
@@ -211,7 +211,7 @@ export default function ReceptionPaymentsPage(){
       dirty={JSON.stringify(decision)!==JSON.stringify(EMPTY_DECISION)} footer={!terminal?<button type="submit" form="payment-review-form" disabled={busy}>Save review</button>:null}>
       {detail&&<>
         {!!detailError&&<p className="error-text" role="alert">{detailError}</p>}
-        <section className="card"><strong>{money(detail.amount)} · {METHODS[detail.method]}</strong><p>{detail.payment_date} · {detail.actor_display_name||detail.canonical_staff_id}</p>
+        <section className={"card "+styles.evidenceDetail}><strong>{money(detail.amount)} · {METHODS[detail.method]}</strong><p>{detail.payment_date} · {detail.actor_display_name||detail.canonical_staff_id}</p>
           <p>Online reference: {detail.online_reference||'Not supplied'}</p><p>Receipt: {detail.issuer_receipt_no||'Not supplied'}</p>
           {detail.booking_reference&&<p>Booking: {detail.booking_reference}</p>}{detail.folio_reference&&<p>Folio: {detail.folio_reference}</p>}
           {detail.missing_reference_reason&&<p>Missing reference: {detail.missing_reference_reason}</p>}{detail.note&&<p>{detail.note}</p>}
@@ -226,12 +226,14 @@ export default function ReceptionPaymentsPage(){
             <label>Actual credit amount<input aria-label="Actual credit amount" type="number" min="0.01" step="0.01" required value={decision.credit_amount} onChange={e=>updateDecision('credit_amount',e.target.value)}/></label>
             <label>Actual credit reference<input aria-label="Actual credit reference" maxLength={120} required value={decision.credit_reference} onChange={e=>updateDecision('credit_reference',e.target.value)}/></label></div>}
           {decision.action==='link_existing'&&<><label>Existing transaction ID<input aria-label="Existing transaction ID" type="number" min="1" step="1" required value={decision.existing_transaction_id} onChange={e=>updateDecision('existing_transaction_id',e.target.value)}/></label>
-            {!!detail.existing_payment_candidates?.length&&<div className="stack">{detail.existing_payment_candidates.map(item=><button key={item.id} type="button" className="secondary" onClick={()=>updateDecision('existing_transaction_id',String(item.id))}>Use #{item.id} • {money(item.amount)} • {item.payment_date} • {item.reference}</button>)}</div>}
+            {!!detail.existing_payment_candidates?.length&&<div className="stack">{detail.existing_payment_candidates.map(item=><button key={item.id} type="button" className={"secondary "+styles.candidate} onClick={()=>updateDecision('existing_transaction_id',String(item.id))}>Use #{item.id} • {money(item.amount)} • {item.payment_date} • {item.reference}</button>)}</div>}
             <a href="/cashflow/ledger">Open Accounting ledger</a></>}
           <label>{decision.action==='flag'?'Reason':'Independent credit evidence / review note'}<textarea aria-label="Review reason" required maxLength={2000} value={decision.reason} onChange={e=>updateDecision('reason',e.target.value)}/></label>
         </form>}
-        {!!detail.review_history?.length&&<section className="card"><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}</li>)}</ul></section>}
+        {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}</li>)}</ul></section>}
         {terminal&&<p role="status">{STATUS[detail.status]}</p>}
+        {detail.verified_credit_reference&&<p className={styles.evidenceDetail}>Verified credit: {detail.verified_credit_reference}</p>}
+        {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>
         {detail.status==='received_pending_posting'&&<a href="/cashflow/ledger">Open Accounting ledger</a>}
       </>}
     </Drawer>}
