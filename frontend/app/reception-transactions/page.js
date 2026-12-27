@@ -15,6 +15,17 @@ const rows = [
   ['Closed variance', 'variance'],
 ];
 
+// An invalid response must fail closed, rather than crash the screen or
+// render ambiguous balances. The server remains the source of authority.
+function validDrawerSummary(data) {
+  if (!data || typeof data !== 'object' || data.currency !== 'PHP' ||
+      typeof data.business_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.business_date) ||
+      !['missing', 'open', 'counted', 'reviewed', 'discrepancy_flagged', 'reversed', 'closed', 'ambiguous', 'unavailable'].includes(data.reconciliation_status)) return false;
+  const amount = value => typeof value === 'string' && /^-?\d+\.\d{4}$/.test(value);
+  return rows.every(([, key]) => key === 'counted_cash' || key === 'variance'
+    ? data[key] === null || amount(data[key]) : amount(data[key]));
+}
+
 function DrawerView() {
   const [summary, setSummary] = useState(null);
   const [status, setStatus] = useState('Loading');
@@ -31,6 +42,7 @@ function DrawerView() {
       if (document.hidden) { setStatus('Refresh to view'); return; }
       try {
         const data = await request('/reception-transactions/daily-drawer-summary', { signal: current.signal });
+        if (!validDrawerSummary(data)) throw new Error('Invalid drawer summary');
         if (active && !current.signal.aborted) { setSummary(data); setStatus('Ready'); }
       } catch (error) {
         if (active && !current.signal.aborted) {

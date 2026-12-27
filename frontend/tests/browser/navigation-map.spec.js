@@ -40,13 +40,77 @@ for (const [group, routes] of Object.entries(routeGroups)) for (const route of r
 test('inventory includes every static and dynamic page source', () => {
   const root = path.resolve(__dirname, '../../app');
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
-  // Authentication screens intentionally have no sidebar and are audited separately.
-  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password'];
+  // Authentication and direct-entry Reception screens intentionally have
+  // no sidebar; each has explicit access/navigation coverage below.
+  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/reception-transactions'];
   for (const route of sourceRoutes) {
     if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);
   }
 });
+
+// This direct-entry route is not a general Accounting workspace or sidebar
+// item. The API provides the separate named-user authorization decision.
+const receptionSummary = {
+  business_date: '2026-12-27', currency: 'PHP', opening_ledger: '100.0000',
+  money_in: '25.0000', money_out: '3.0000', transfer_in: '0.0000',
+  transfer_out: '0.0000', expected_cash: '122.0000', counted_cash: null,
+  variance: null, reconciliation_status: 'open', source_updated_at: null,
+  retrieved_at: '2026-12-27T01:00:00Z',
+};
+
+for (const role of ['owner', 'staff']) test(`Reception direct-entry drawer is read-only for a verified ${role} fixture`, async ({ page }) => {
+  const calls = [];
+  let status = 200;
+  let summary = receptionSummary;
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    calls.push([route.request().method(), url.pathname]);
+    if (url.pathname === '/api/auth/me') return route.fulfill({ json: {
+      id: 123, username: 'fictional-reception', role, permissions: role === 'owner' ? ['*'] : []
+    } });
+    if (url.pathname === '/api/reception-transactions/daily-drawer-summary') {
+      return route.fulfill({ status, json: status === 200 ? summary : { detail: 'Not available' } });
+    }
+    return route.fulfill({ status: 404, json: { detail: 'Unexpected request' } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/reception-transactions');
+  await expect(page.getByRole('heading', { name: 'Reception Transactions' })).toBeVisible();
+  await expect(page.getByText('PHP 122.0000', { exact: true })).toBeVisible();
+  await expect(page.locator('.sidebar,.section-navigation,form')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Refresh drawer' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  // A revoked allowlist or temporary outage must clear already displayed values.
+  for (const [code, label] of [[403, 'Access restricted'], [503, 'Unavailable']]) {
+    status = code;
+    await page.getByRole('button', { name: 'Refresh drawer' }).click();
+    await expect(page.getByText(label, { exact: true })).toBeVisible();
+    await expect(page.getByText('PHP 122.0000', { exact: true })).toHaveCount(0);
+    status = 200;
+    await page.getByRole('button', { name: 'Refresh drawer' }).click();
+    await expect(page.getByText('PHP 122.0000', { exact: true })).toBeVisible();
+  }
+  summary = { ...receptionSummary, reconciliation_status: null };
+  await page.getByRole('button', { name: 'Refresh drawer' }).click();
+  await expect(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByText('PHP 122.0000', { exact: true })).toHaveCount(0);
+  expect(calls.every(([method, url]) => method === 'GET' &&
+    ['/api/auth/me', '/api/reception-transactions/daily-drawer-summary'].includes(url))).toBe(true);
+});
+
+test('Reception drawer unauthenticated entry cannot request financial data', async ({ page }) => {
+  const calls = [];
+  await page.route('**/api/**', route => {
+    const pathname = new URL(route.request().url()).pathname;
+    calls.push(pathname);
+    return route.fulfill({ status: 401, json: { detail: 'Authentication required' } });
+  });
+  await page.goto('/reception-transactions');
+  await expect(page).toHaveURL(/\/login\?next=%2Freception-transactions$/);
+  expect(calls).not.toContain('/api/reception-transactions/daily-drawer-summary');
+});
+
 test('temporary password screen is an authentication route, not a workspace destination', async ({ page }) => {
   let required = true;
   const submitted = [];
