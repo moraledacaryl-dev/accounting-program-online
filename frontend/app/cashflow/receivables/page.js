@@ -299,7 +299,7 @@ export default function ReceivablesPage() {
           <div className="form-grid">
             <label>Customer / Source<input required value={form.counterparty_name} onChange={(e) => setForm((f) => ({ ...f, counterparty_name: e.target.value }))} /></label>
             <label>Type
-              <select value={form.receivable_type} onChange={(e) => setForm((f) => ({ ...f, receivable_type: e.target.value }))}>
+              <select aria-label="Type" value={form.receivable_type} onChange={(e) => setForm((f) => ({ ...f, receivable_type: e.target.value }))}>
                 <option value="guest_balance">Guest balance</option>
                 <option value="ota_receivable">OTA receivable</option>
                 <option value="event_balance">Event balance</option>
@@ -316,7 +316,7 @@ export default function ReceivablesPage() {
               </>
             ) : null}
             <label>Include in BIR
-              <select value={String(form.bir_include)} onChange={(e) => setForm((f) => ({ ...f, bir_include: e.target.value === 'true' }))}>
+              <select aria-label="Include in BIR" value={String(form.bir_include)} onChange={(e) => setForm((f) => ({ ...f, bir_include: e.target.value === 'true' }))}>
                 <option value="false">No</option>
                 <option value="true">Yes</option>
               </select>
