@@ -13,12 +13,13 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.settings import looks_like_placeholder_secret, settings
 from app.db.database import get_db
 from app.models.entities import Beds24BookingMap, Booking
+from app.services.beds24_service import load_beds24_settings
 
 from app.api.reception_private import require_private_reception_peer
 
@@ -107,6 +108,56 @@ def booking_source_evidence(
     })
 
 
+def _label(value, max_chars=100):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    return value if len(value) <= max_chars and value.isprintable() else None
+
+
+def _source_id(value):
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    return value if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) else None
+
+
+def _room_labels(mapping, booking, settings, room_units, unit_rooms, room_props):
+    """Return only source labels, or labels of a proven explicit active local link.
+
+    Unit IDs may be reused across room types/properties, while a room ID may
+    represent multiple units. A room-ID agreement alone never proves an
+    assigned physical unit. Do not use Booking.room_name or auto-link guesses.
+    """
+    rid = _source_id(mapping.beds24_room_id)
+    uid = _source_id(mapping.beds24_unit_id)
+    source_room = _label(mapping.beds24_room_name)
+    source_unit = _label(mapping.beds24_unit_name)
+    room_target = settings["room_map_by_room_id"].get(rid)
+    unit_target = settings["room_map_by_unit_id"].get(uid)
+    unresolved = source_room or (f"Beds24 room/type ID {rid}" if rid else
+                                f"Beds24 unit ID {uid}" if uid else None)
+    if room_target is None and unit_target is None:
+        return unresolved, source_unit
+    targets = {target for target in (room_target, unit_target) if target is not None}
+    room = booking.room
+    if (len(targets) != 1 or room is None or not room.is_active
+            or booking.room_id != room.id or targets != {room.id}):
+        return unresolved, None
+    # A unit map can prove a physical local assignment only if this source
+    # identifier has not appeared under another property/room pair.
+    unique_unit = uid is not None and unit_rooms.get(uid) == {(mapping.beds24_property_id, rid)}
+    if unit_target == room.id and unique_unit:
+        room_type = room.room_type
+        type_name = _label(room_type.name) if room_type is not None and room_type.is_active else None
+        return type_name or source_room, _label(room.name) or _label(room.room_no)
+    if (room_target == room.id and room_props.get(rid) == {mapping.beds24_property_id}
+            and len(room_units.get(rid, set())) <= 1 and unit_target is None):
+        # A local room link is useful context; with no proven unit the UI
+        # explicitly marks the assignment as unconfirmed.
+        return _label(room.name) or _label(room.room_no) or unresolved, None
+    return unresolved, None
+
+
 @router.get("/booking-mirror-list")
 def booking_mirror_list(
     x_reception_booking_key: str | None = Header(None),
@@ -138,6 +189,26 @@ def booking_mirror_list(
     )
     if len(records) > 100:
         return _reply(503, {"detail": "Reception booking list exceeds safe read limit"})
+    # Query only relevant source identifiers, never guest details. A unit map
+    # is global, so detect repeated unit IDs across properties as well as rooms.
+    room_ids = {_source_id(mapping.beds24_room_id) for mapping, _ in records} - {None}
+    unit_ids = {_source_id(mapping.beds24_unit_id) for mapping, _ in records} - {None}
+    room_units, unit_rooms, room_props = {}, {}, {}
+    if room_ids or unit_ids:
+        associations = db.query(Beds24BookingMap.beds24_property_id, Beds24BookingMap.beds24_room_id,
+                                Beds24BookingMap.beds24_unit_id).filter(
+            or_(Beds24BookingMap.beds24_room_id.in_(room_ids),
+                Beds24BookingMap.beds24_unit_id.in_(unit_ids))
+        ).distinct().all()
+        for prop, raw_room, raw_unit in associations:
+            rid, uid = _source_id(raw_room), _source_id(raw_unit)
+            if rid:
+                room_props.setdefault(rid, set()).add(prop)
+            if rid and uid:
+                room_units.setdefault(rid, set()).add((prop, uid))
+            if uid:
+                unit_rooms.setdefault(uid, set()).add((prop, rid))
+    mapping_settings = load_beds24_settings(db)
     rows = []
     for mapping, booking in records:
         timestamp = _validated_timestamp(mapping.last_synced_at, now)
@@ -157,14 +228,8 @@ def booking_mirror_list(
         if not any(status in {"new", "reserved", "confirmed", "booked", "arrived", "checkedin", "checked_in", "inhouse", "in_house",
                               "staying", "checkedout", "checked_out", "departed", "completed"} for status in statuses):
             continue
-        def label(value, max_chars=100):
-            if not isinstance(value, str) or not value.strip():
-                return None
-            value = value.strip()
-            return value if len(value) <= max_chars and value.isprintable() else None
-
-        # Source unit is the actual assignment; roomName may be a room type.
-        guest = label(booking.guest_name, 255)
+        room_name, unit_name = _room_labels(mapping, booking, mapping_settings, room_units, unit_rooms, room_props)
+        guest = _label(booking.guest_name, 255)
         if guest and re.sub(r"[\W_]+", "", guest.casefold()) in {"unnamedguest", "unknownguest", "guest", "unknown", "noguest", "na", "none", "tba", "pending"}:
             guest = None
         adults, children = mapping.beds24_num_adult, mapping.beds24_num_child
@@ -179,8 +244,8 @@ def booking_mirror_list(
                     balance = f"{number:.2f}"
             except (TypeError, ValueError, OverflowError):
                 pass
-        rows.append({"guest_name": guest, "room_name": label(mapping.beds24_room_name),
-                     "unit_name": label(mapping.beds24_unit_name), "arrival": check_in.isoformat(),
+        rows.append({"guest_name": guest, "room_name": room_name,
+                     "unit_name": unit_name, "arrival": check_in.isoformat(),
                      "departure": check_out.isoformat(), "guest_count": count,
                      "schedule": "arrival" if check_in == day else "checkout" if check_out == day else "overnight",
                      "mirrored_at": timestamp, "mirrored_balance_php": balance})
