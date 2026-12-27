@@ -77,7 +77,10 @@ GET, verifies immutable approved map, exact positive composite and dependency
 graph fingerprints, and checks active existing local targets again. Only then
 commit the same private evidence with a fresh timestamp. A service-owned
 non-symlink runtime lock prevents overlap; an exact compare-and-set under row
-lock refuses to overwrite newer operator evidence. On transport/provider error,
+lock refuses to overwrite newer operator evidence. Provider proof is dated
+at request start: even an explicitly authorized manual verification cannot
+clear a confirmed hold recorded at or after that read started. A fresh
+manual check after the hold can re-certify through the existing approval. On transport/provider error,
 no positive evidence is recorded; prior proof expires at its original 24-hour
 TTL. On confirmed mapping/catalog drift, invalidate only the matching private
 cache and retain suppression of formerly certified physical claims until a
@@ -85,6 +88,25 @@ separate explicit re-verification. Do not auto-recertify if source later
 returns prior values. A missing cache can refresh only from the still-matching
 immutable separately approved plan and exact current official proof.
 No provider calls, writes or logs of private IDs occur per dashboard render.
+
+### Release, rollback and backup coordination
+
+The service-owned runtime lock serializes refreshes; Accounting's protected
+release lock is root-private and must remain so. Before a later protected
+release or rollback, or its coordinated pre-activation database backup,
+record whether this timer was already authorized/enabled, stop only this
+timer, wait for the one-shot service to become inactive, and then run the
+existing exact-source protected workflow. Verify the resulting immutable
+runtime, schema and service account; resume the timer only if it was
+previously authorized and the reviewed worker/plan remain compatible.
+Never broaden access to the root release lock or change the cancellation
+worker. If those checks fail, leave the new timer stopped for review.
+Ordinary periodic PostgreSQL transaction-consistent backups may include the
+cache before or after its single-row atomic commit; that is not a financial
+write or partial proof. Do not interrupt every routine backup solely for
+this cache. If the actual backup method cannot certify a consistent DB
+snapshot, quiesce the worker before that backup as well. No backup or release
+script is changed by this source candidate.
 
 A repeated unchanged refresh does not ask the owner again. A known conflict
 requires an owner-approved re-review of the changed map or dependency graph;

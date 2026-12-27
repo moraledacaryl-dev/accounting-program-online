@@ -281,6 +281,9 @@ def read_proof(db, *, expected_property, virtual_rooms=(), dependency_physical_r
     if (not config.get("enabled") or str(config.get("api_base_url", "")).rstrip("/") != API or
             not isinstance(token, str) or len(token) < 16 or not re.fullmatch(r"[!-~]+", token)):
         raise CatalogTransient("Existing authorized Accounting provider access unavailable")
+    # Timestamp evidence before the provider request, not after it. A slow
+    # earlier read must not clear a later confirmed invalidation.
+    started_at = datetime.now(timezone.utc)
     deadline = time.monotonic() + MAX_SECONDS
     try:
         payload = _get("/properties", token, [("id", prop), ("includeAllRooms", "true")], deadline)
@@ -288,7 +291,7 @@ def read_proof(db, *, expected_property, virtual_rooms=(), dependency_physical_r
         raise CatalogTransient("Provider property catalog unavailable") from None
     active = {row.id for row in db.query(Room.id).filter(Room.is_active.is_(True)).all()}
     proof = project_catalog(payload, prop, config, active, virtual_rooms=virtual_rooms,
-                            dependency_physical_rooms=dependency_physical_rooms)
+                            dependency_physical_rooms=dependency_physical_rooms, now=started_at)
     # Fail if settings changed while provider data was retrieved. Do not write
     # or refresh credentials, bookings, rooms, payments, sync state, or folios.
     db.expire_all()
@@ -307,16 +310,31 @@ def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_room
     if apply and (expected_physical != physical or expected_virtual != virtual):
         raise CatalogUnavailable("Explicit expected catalog counts do not match; no cache written")
     if apply:
-        row = db.query(SystemSetting).filter_by(key=CACHE_KEY).with_for_update().one_or_none()
+        row = db.query(SystemSetting).filter_by(key=CACHE_KEY).populate_existing().with_for_update().one_or_none()
         if row is None:
             row = SystemSetting(key=CACHE_KEY)
         else:
+            existing = None
             try:
-                previous = datetime.fromisoformat(json.loads(row.value_json or "{}").get("verified_at", ""))
+                existing = json.loads(row.value_json or "{}")
+                previous = datetime.fromisoformat(existing.get("verified_at", ""))
             except (ValueError, TypeError, AttributeError):
                 previous = None
-            if previous is not None and previous.tzinfo is not None and previous > datetime.fromisoformat(proof["verified_at"]):
+            proof_stamp = datetime.fromisoformat(proof["verified_at"])
+            if previous is not None and previous.tzinfo is not None and previous > proof_stamp:
                 raise CatalogUnavailable("A newer room catalog has already been verified")
+            # An operator may explicitly re-certify changed source evidence,
+            # but a previously running provider read cannot clear a newer
+            # confirmed hold. Read the marker under the same cache row lock.
+            if isinstance(existing, dict) and existing.get("invalidated_at") is not None:
+                try:
+                    invalidated = datetime.fromisoformat(existing["invalidated_at"])
+                    if invalidated.tzinfo is None:
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise CatalogUnavailable("Current room catalog hold timestamp unavailable") from None
+                if invalidated >= proof_stamp:
+                    raise CatalogUnavailable("A newer room catalog hold requires a fresh verification")
         row.value_json = json.dumps(proof, sort_keys=True, separators=(",", ":"))
         row.updated_by = "protected-room-catalog-verification"
         db.add(row)
