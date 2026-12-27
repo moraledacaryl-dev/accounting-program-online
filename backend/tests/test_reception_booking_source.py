@@ -320,3 +320,77 @@ def test_beds24_host_link_id_only_for_exact_private_linked_numeric_source(contex
     assert by_ref[f"BOOK-{bad.local_booking_id}"]["beds24_booking_id"] is None
     assert client.get("/booking-mirror-list").status_code == 401
 
+
+
+def test_certified_property_room_unit_cache_reuses_existing_active_mapping(context, monkeypatch):
+    """End-to-end private projection with reused unit 1, virtual and stale proof."""
+    from zoneinfo import ZoneInfo
+    import json
+    from app.models.entities import Room, RoomType, SystemSetting
+    from app.services.reception_room_catalog import CACHE_KEY, project_catalog
+    from app.services.beds24_service import load_beds24_settings
+    from test_reception_room_catalog import product, response
+    db, client = context
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED","true")
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED","true")
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    typ = RoomType(code="CACHED",name="Fictional category")
+    db.add(typ)
+    db.flush()
+    rooms = [Room(room_no=str(n),name=f"Fictional mapped {n}",room_type_id=typ.id) for n in (101,102,103)]
+    db.add_all(rooms)
+    db.flush()
+    mapping = {"11":rooms[0].id,"12":rooms[1].id,"13":rooms[2].id}
+    setting = SystemSetting(key="integrations",value_json=json.dumps({"beds24":{
+        "enabled":True,"room_map_by_room_id":mapping,"room_map_by_unit_id":{}}}))
+    db.add(setting)
+    db.commit()
+    for source, local in zip((11,12,13), rooms):
+        add_map(db,f"fixture-{source}","123","synced",now.isoformat())
+        record=db.query(Beds24BookingMap).filter_by(beds24_booking_id=f"fixture-{source}").one()
+        record.beds24_room_id=str(source)
+        record.beds24_unit_id="1"
+        record.beds24_check_in=day.isoformat()
+        record.beds24_check_out=(day+timedelta(days=1)).isoformat()
+        record.raw_snapshot=json.dumps({"status":"confirmed","roomQty":1})
+        record.local_booking.room_id=local.id
+        record.local_booking.room_name="UNTRUSTED stale free text"
+    db.commit()
+    cfg=load_beds24_settings(db)
+    payload=response(product(11,deps=(12,13),logic="allRoomsAvailable"),
+                     product(12,deps=(11,13),logic="allRoomsAvailable"),
+                     product(13,deps=(11,12),logic="allRoomsAvailable"))
+    evidence=project_catalog(payload,"123",cfg,{r.id for r in rooms},virtual_rooms=("13",),
+                             dependency_physical_rooms=("11","12"),now=now)
+    cache=SystemSetting(key=CACHE_KEY,value_json=json.dumps(evidence))
+    db.add(cache)
+    db.commit()
+
+    def get():
+        value=client.get("/booking-mirror-list",headers={"X-Reception-Booking-Key":KEY})
+        assert value.status_code==200
+        assert "UNTRUSTED" not in value.text and "map_fingerprint" not in value.text
+        return value.json()["rows"]
+
+    rows=get()
+    assert {r["unit_name"] for r in rows}=={rooms[0].name,rooms[1].name,None}
+    assert next(r for r in rows if r["unit_name"] is None)["room_name"]==rooms[2].name
+    # Changed source allocation and inactive local room fail closed at read time.
+    first=db.query(Beds24BookingMap).filter_by(beds24_booking_id="fixture-11").one()
+    first.beds24_unit_id="2"
+    rooms[1].is_active=False
+    db.commit()
+    assert all(r["unit_name"] is None for r in get())
+    first.beds24_unit_id="1"
+    rooms[1].is_active=True
+    evidence["verified_at"]=(now-timedelta(days=2)).isoformat()
+    cache.value_json=json.dumps(evidence)
+    db.commit()
+    assert all(r["unit_name"] is None for r in get())
+    evidence["verified_at"]=now.isoformat()
+    cache.value_json=json.dumps(evidence)
+    # Change owner mapping after certification; no silent reuse.
+    setting.value_json=json.dumps({"beds24":{"enabled":True,"room_map_by_room_id":{"11":rooms[1].id,"12":rooms[0].id,"13":rooms[2].id}}})
+    db.commit()
+    assert all(r["unit_name"] is None for r in get())

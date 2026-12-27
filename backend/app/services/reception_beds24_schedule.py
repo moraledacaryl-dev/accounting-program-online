@@ -42,8 +42,18 @@ def _now():
 
 
 def _get(path, token, params, deadline):
-    if path not in ("/authentication/details", "/bookings"):
+    if path not in ("/authentication/details", "/bookings", "/properties"):
         raise ScheduleUnavailable()
+    if path == "/properties":
+        # Catalog verification must never read multiple or unscoped properties,
+        # even if a future caller supplies a broader query by mistake.
+        try:
+            if (len(params) != 2 or params[0][0] != "id" or
+                    not isinstance(params[0][1], str) or not re.fullmatch(r"[1-9][0-9]{0,19}", params[0][1]) or
+                    tuple(params[1]) != ("includeAllRooms", "true")):
+                raise ScheduleUnavailable()
+        except (TypeError, IndexError, KeyError):
+            raise ScheduleUnavailable() from None
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise ScheduleUnavailable()
