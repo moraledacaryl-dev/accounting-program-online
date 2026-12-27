@@ -3,9 +3,9 @@ import {useEffect,useState} from 'react';
 import {request} from '../lib/api';
 import {businessDateISO} from '../lib/businessDate';
 
-export default function BreakfastPlanCard({bookingId,day,allowance,canEdit}){
+export default function BreakfastPlanCard({bookingId,day,allowance,canEdit,endpointPrefix='/breakfast/plans'}){
  const [data,setData]=useState(null),[error,setError]=useState(''),[draft,setDraft]=useState({}),[busy,setBusy]=useState(false);
- const endpoint='/breakfast/plans/'+bookingId+'/'+day;
+ const endpoint=endpointPrefix+'/'+bookingId+'/'+day;
  const tomorrow=new Date(Date.parse(businessDateISO()+'T00:00:00Z')+86400000).toISOString().slice(0,10);
  const editable=canEdit&&day>=businessDateISO()&&day<=tomorrow;
  async function load(){try{setData(await request(endpoint));setError('')}catch(e){setError(e.message)}}
