@@ -174,3 +174,52 @@ def test_catalog_transport_rejects_unscoped_or_paginated_property_before_network
                    [("id","123"),("includeAllRooms","true"),("page","2")]):
         with pytest.raises(transport.ScheduleUnavailable):
             transport._get("/properties",TOKEN,params,transport.time.monotonic()+10)
+
+
+def test_each_virtual_component_must_reciprocate_that_exact_virtual():
+    # Product 11 reciprocates 14 but not 13. Checking any virtual relationship
+    # is insufficient: 13 has an orphan edge despite complete classifications.
+    payload = response(
+        product(11, deps=(14,), logic="allRoomsAvailable"),
+        product(12, deps=(13,14), logic="allRoomsAvailable"),
+        product(13, deps=(11,12), logic="allRoomsAvailable"),
+        product(14, deps=(11,12), logic="allRoomsAvailable"),
+    )
+    with pytest.raises(catalog.CatalogUnavailable):
+        proof(payload, virtual_rooms=("13","14"), dependency_physical_rooms=("11","12"))
+
+
+def test_expired_virtual_classification_can_only_suppress_legacy_unit_claim(monkeypatch):
+    cfg = config(units={"99":104})
+    payload = response(product(11),
+                       product(12, uid=42, deps=(13,14), logic="allRoomsAvailable"),
+                       product(13, uid=43, deps=(12,14), logic="allRoomsAvailable"),
+                       product(14, uid=99, deps=(12,13), logic="allRoomsAvailable"))
+    result = proof(payload, cfg, virtual_rooms=("14",), dependency_physical_rooms=("12","13"))
+    dbengine = create_engine("sqlite://")
+    Base.metadata.create_all(dbengine)
+    with Session(dbengine) as db:
+        db.add(SystemSetting(key=catalog.CACHE_KEY, value_json=json.dumps(result)))
+        db.commit()
+        mapping = SimpleNamespace(beds24_room_id="14", beds24_unit_id="99",
+                                  beds24_room_name="Fictional combined product", beds24_unit_name=None,
+                                  beds24_property_id=PROPERTY)
+        room = SimpleNamespace(id=104, is_active=True, name="Fictional local label",
+                               room_no="104", room_type=None)
+        booking = SimpleNamespace(room=room, room_id=104)
+        args = (mapping, booking, cfg, {"14":{"99"}}, {"99":{(PROPERTY,"14")}}, {"14":{PROPERTY}})
+        # The old global unit map could otherwise label this product physical.
+        assert _room_labels(*args)[1] == room.name
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED", "true")
+        expired, held = catalog.cached_room_catalog(db, PROPERTY, cfg, NOW+timedelta(hours=24),
+                                                     include_virtual_holds=True)
+        assert expired == {} and held == {"14"}
+        assert _room_labels(*args, expired, 1, held)[1] is None
+        # Drift invalidates positive proof but cannot assert physical for the prior virtual.
+        drift = config({"11":102,"12":101,"13":103,"14":104}, units={"99":104})
+        changed, held = catalog.cached_room_catalog(db, PROPERTY, drift, NOW, include_virtual_holds=True)
+        assert changed == {} and held == {"14"}
+        assert catalog.cached_room_catalog(db, "456", cfg, NOW, include_virtual_holds=True) == ({}, set())
+        monkeypatch.delenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED")
+        assert catalog.cached_room_catalog(db, PROPERTY, cfg, NOW, include_virtual_holds=True) == ({}, set())
+    dbengine.dispose()

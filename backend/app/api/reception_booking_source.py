@@ -124,7 +124,7 @@ def _source_id(value):
     return value if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) else None
 
 
-def _room_labels(mapping, booking, settings, room_units, unit_rooms, room_props, catalog=None, source_room_qty=None):
+def _room_labels(mapping, booking, settings, room_units, unit_rooms, room_props, catalog=None, source_room_qty=None, virtual_holds=()):
     """Return only source labels, or labels of a proven explicit active local link.
 
     Unit IDs may be reused across room types/properties, while a room ID may
@@ -155,6 +155,12 @@ def _room_labels(mapping, booking, settings, room_units, unit_rooms, room_props,
         room_type = room.room_type
         type_name = _label(room_type.name) if room_type is not None and room_type.is_active else None
         return type_name or source_room or local_label, local_label
+    # An expired or map-drifted certificate never proves a physical unit.
+    # If the last reviewed property-scoped product was virtual, suppress the
+    # legacy physical label until it has fresh evidence, without claiming a
+    # local mapping from stale data. Flag-off still preserves legacy behavior.
+    if rid in virtual_holds:
+        return unresolved, None
     if room_target is None and unit_target is None:
         return unresolved, source_unit
     targets = {target for target in (room_target, unit_target) if target is not None}
@@ -262,7 +268,7 @@ def booking_mirror_list(
             if uid:
                 unit_rooms.setdefault(uid, set()).add((prop, rid))
     mapping_settings = load_beds24_settings(db)
-    catalog = cached_room_catalog(db, property_id, mapping_settings, now)
+    catalog, virtual_holds = cached_room_catalog(db, property_id, mapping_settings, now, include_virtual_holds=True)
     rows = []
     for mapping, booking in records:
         timestamp = _validated_timestamp(mapping.last_synced_at, now)
@@ -282,7 +288,7 @@ def booking_mirror_list(
         if not any(status in {"new", "reserved", "confirmed", "booked", "arrived", "checkedin", "checked_in", "inhouse", "in_house",
                               "staying", "checkedout", "checked_out", "departed", "completed"} for status in statuses):
             continue
-        room_name, unit_name = _room_labels(mapping, booking, mapping_settings, room_units, unit_rooms, room_props, catalog, raw.get("roomQty"))
+        room_name, unit_name = _room_labels(mapping, booking, mapping_settings, room_units, unit_rooms, room_props, catalog, raw.get("roomQty"), virtual_holds)
         guest = _label(booking.guest_name, 255)
         if guest and re.sub(r"[\W_]+", "", guest.casefold()) in {"unnamedguest", "unknownguest", "guest", "unknown", "noguest", "na", "none", "tba", "pending"}:
             guest = None

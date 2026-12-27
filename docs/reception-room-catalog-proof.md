@@ -7,7 +7,7 @@ asserting that a globally reused unit ID is unique. A globally reused room ID
 across properties still cannot prove the existing global room-map scope.
 The mirrored booking must include an exact source room ID, exact unit ID and
 integer roomQty=1, and agree with the active, unique existing local Room ID.
-Legacy behavior when no certified cache applies is unchanged.
+Legacy behavior is unchanged when the flag is off. With the flag on, an expired or map-drifted previously reviewed virtual classification can only suppress a physical-unit claim; it never supplies a positive local mapping.
 
 Provider documentation: [GET properties and includeAllRooms](https://wiki.beds24.com/index.php/OTAs%3A_How_to_connect_to_Beds24_using_API_V2) and
 [API V2 pagination](https://wiki.beds24.com/index.php/Category%3AAPI_V2).
@@ -25,8 +25,8 @@ unit map. For any nonempty dependencies we also require an explicitly reviewed
 classification for each participating physical component or virtual product.
 Virtual products are not inferred from labels, blank unit names or dependency
 reciprocity: a reviewed virtual product must depend on at least two reviewed
-physical components and each component must have the expected reciprocal
-dependency to the reviewed virtual product. Review the complete official
+physical components and every component must have the expected reciprocal
+dependency to that exact virtual product (not merely another reviewed virtual). Review the complete official
 catalog/dependencies before classifying. A virtual product shows the mapped
 product label, never another physical unit. Multi-unit or unclassified
 dependency-bearing products cannot acquire a new physical claim from this cache.
@@ -70,7 +70,7 @@ is no schema migration or new user-facing API/permission.
 
 After the cache is verified, approve the flag separately and inspect the
 private read-only Reception result for the expected named accounts/room
-scope; no real records are modified by this smoke. Cache expires after 24h,
+scope; no real records are modified by this smoke. Positive cache proof expires after 24h,
 invalidates on mapping/property/origin changes, and checks active local Room
 and actual booking concordance on every read. If the provider call cannot
 verify evidence, hold new assignments (the previous certificate expires in

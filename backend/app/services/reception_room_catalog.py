@@ -141,7 +141,8 @@ def project_catalog(payload, prop, config, active_room_ids, *, virtual_rooms=(),
         if rid in dependent or not dependent <= by_room.keys():
             continue
         if rid in virtual:
-            if logic != "allRoomsAvailable" or len(dependent) < 2 or not dependent <= dependent_physical:
+            if (logic != "allRoomsAvailable" or len(dependent) < 2 or not dependent <= dependent_physical or
+                    not all(deps.get(component) is not None and rid in deps[component][0] for component in dependent)):
                 raise CatalogUnavailable("Reviewed virtual dependencies no longer match")
             kind = "virtual"
         elif rid in dependent_physical:
@@ -193,11 +194,40 @@ def _parse_cache(value, prop, config, now):
         return {}
 
 
-def cached_room_catalog(db, prop, config, now):
+def _previous_virtual_holds(value, prop, now):
+    """A stale reviewed virtual classification may only suppress a claim.
+
+    Never reuse its local mapping or unit assignment; fresh certification is
+    still required for positive evidence. The flag-off path remains legacy.
+    """
+    try:
+        data = json.loads(value or "{}")
+        if (not isinstance(data, dict) or type(data.get("version")) is not int or
+                data["version"] != 1 or data.get("property_id") != prop):
+            return set()
+        stamp = datetime.fromisoformat(data["verified_at"])
+        rooms = data.get("rooms")
+        if (stamp.tzinfo is None or stamp > now or not isinstance(rooms, dict) or
+                not 0 < len(rooms) <= MAX_PRODUCTS):
+            return set()
+        return {rid for rid, entry in rooms.items()
+                if _id(rid) and isinstance(entry, dict) and
+                set(entry) == {"unit_id", "local_room_id", "kind"} and
+                _id(entry["unit_id"]) and type(entry["local_room_id"]) is int and
+                entry["kind"] == "virtual"}
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return set()
+
+
+def cached_room_catalog(db, prop, config, now, *, include_virtual_holds=False):
     if not enabled() or not config.get("enabled"):
-        return {}
+        return ({}, set()) if include_virtual_holds else {}
     row = db.query(SystemSetting).filter_by(key=CACHE_KEY).one_or_none()
-    return _parse_cache(row.value_json if row else None, prop, config, now)
+    value = row.value_json if row else None
+    catalog = _parse_cache(value, prop, config, now)
+    if include_virtual_holds:
+        return catalog, _previous_virtual_holds(value, prop, now)
+    return catalog
 
 
 def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_rooms=(),
