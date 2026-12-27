@@ -18,7 +18,7 @@ const STATUS={
 const METHODS={gcash:'GCash',bank_transfer:'Bank transfer'};
 const SOURCE_LINKS={pos:[process.env.NEXT_PUBLIC_POS_APP_URL||'https://pos.hiddenoasis.app','Open POS'],beds24:['https://beds24.com/control2.php','Open Beds24'],inventory:[process.env.NEXT_PUBLIC_INVENTORY_APP_URL||'https://inventory.hiddenoasis.app','Open Inventory'],accounting:['/cashflow/ledger','Open Accounting']};
 const EMPTY_FILTERS={status:'',method:'',start:'',end:''};
-const EMPTY_DECISION={action:'confirm_online_credit',reason:'',credit_date:'',credit_amount:'',credit_reference:'',existing_transaction_id:''};
+const EMPTY_DECISION={action:'confirm_online_credit',reason:'',credit_date:'',credit_amount:'',credit_reference:'',receiving_account_id:'',existing_transaction_id:''};
 const money=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(Number(v));
 const blank=()=>({payment_date:todayISO(),method:'gcash',amount:'',source:'manual',issuer_receipt_no:'',online_reference:'',missing_reference_reason:'',booking_reference:'',folio_reference:'',note:''});
 const photoHref=(id,owner)=>API_BASE+PATH+'/'+encodeURIComponent(id)+'/photo'+(owner?'?owner_view=true':'');
@@ -49,6 +49,7 @@ export default function ReceptionPaymentsPage(){
   const [detail,setDetail]=useState(null);
   const [detailError,setDetailError]=useState('');
   const [decision,setDecision]=useState(EMPTY_DECISION);
+  const [destinations,setDestinations]=useState([]);
   const [busy,setBusy]=useState(false);
   const listRequest=useRef(0),detailRequest=useRef(0),saving=useRef(false),currentActor=useRef(actorKey);
   const actorChanged=currentActor.current!==actorKey;
@@ -59,7 +60,7 @@ export default function ReceptionPaymentsPage(){
     listRequest.current+=1; detailRequest.current+=1;
     allowedRef.current=false; saving.current=false;
     setAccess(null);setRows([]);setError('');setNotice('');setFormOpen(false);setDetail(null);
-    setFile(null);setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
+    setFile(null);setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
   },[actorKey]);
 
   const reload=useCallback(async()=>{
@@ -84,7 +85,7 @@ export default function ReceptionPaymentsPage(){
   useEffect(()=>{reload();},[reload]);
 
   const closeForm=useCallback(()=>{setFormOpen(false);setFile(null);setDetailError('');},[]);
-  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);},[]);
+  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);setDestinations([]);},[]);
   function openForm(){
     if(!ready||owner||saving.current)return;
     setForm(blank());setRequestKey(crypto.randomUUID());setFile(null);setDetailError('');setNotice('');setFormOpen(true);
@@ -125,10 +126,10 @@ export default function ReceptionPaymentsPage(){
   async function openReview(row){
     if(!ready||!owner||saving.current)return;
     const key=actorKey,seq=++detailRequest.current;
-    setDetail(null);setDecision(EMPTY_DECISION);setDetailError('');setNotice('');
+    setDetail(null);setDecision(EMPTY_DECISION);setDestinations([]);setDetailError('');setNotice('');
     try {
-      const result=await request(PATH+'/owner/'+encodeURIComponent(row.id));
-      if(seq===detailRequest.current&&currentActor.current===key)setDetail(result);
+      const [result,allowedAccounts]=await Promise.all([request(PATH+'/owner/'+encodeURIComponent(row.id)),request(PATH+'/owner/destinations')]);
+      if(seq===detailRequest.current&&currentActor.current===key){setDetail(result);setDestinations(Array.isArray(allowedAccounts)?allowedAccounts:[]);}
     }catch(e){if(seq===detailRequest.current&&currentActor.current===key)setError(e.message||'Could not open this payment.');}
   }
   async function saveDecision(e){
@@ -142,6 +143,7 @@ export default function ReceptionPaymentsPage(){
         expected_revision:detail.revision,action:decision.action,reason:decision.reason,
         credit_date:checking?decision.credit_date:null,credit_amount:checking?decision.credit_amount:null,
         credit_reference:checking?decision.credit_reference:null,
+        receiving_account_id:checking?Number(decision.receiving_account_id):null,
         existing_transaction_id:decision.action==='link_existing'?Number(decision.existing_transaction_id):null,
       })});
       if(currentActor.current!==key)return;
@@ -224,15 +226,17 @@ export default function ReceptionPaymentsPage(){
           </select></label>
           {decision.action!=='flag'&&<div className="form-grid"><label>Actual credit date<input aria-label="Actual credit date" required type="date" value={decision.credit_date} onChange={e=>updateDecision('credit_date',e.target.value)}/></label>
             <label>Actual credit amount<input aria-label="Actual credit amount" type="number" min="0.01" step="0.01" required value={decision.credit_amount} onChange={e=>updateDecision('credit_amount',e.target.value)}/></label>
+            <label>Receiving account<select aria-label="Receiving account" required value={decision.receiving_account_id} onChange={e=>updateDecision('receiving_account_id',e.target.value)}><option value="">Choose the verified receiving account</option>{destinations.filter(account=>account.method===detail.method).map(account=><option key={account.id} value={account.id}>{account.name} · {account.code}</option>)}</select></label>
             <label>Actual credit reference<input aria-label="Actual credit reference" maxLength={120} required value={decision.credit_reference} onChange={e=>updateDecision('credit_reference',e.target.value)}/></label></div>}
           {decision.action==='link_existing'&&<><label>Existing transaction ID<input aria-label="Existing transaction ID" type="number" min="1" step="1" required value={decision.existing_transaction_id} onChange={e=>updateDecision('existing_transaction_id',e.target.value)}/></label>
             {!!detail.existing_payment_candidates?.length&&<div className="stack">{detail.existing_payment_candidates.map(item=><button key={item.id} type="button" className={"secondary "+styles.candidate} onClick={()=>updateDecision('existing_transaction_id',String(item.id))}>Use #{item.id} • {money(item.amount)} • {item.payment_date} • {item.reference}</button>)}</div>}
             <a href="/cashflow/ledger">Open Accounting ledger</a></>}
           <label>{decision.action==='flag'?'Reason':'Independent credit evidence / review note'}<textarea aria-label="Review reason" required maxLength={2000} value={decision.reason} onChange={e=>updateDecision('reason',e.target.value)}/></label>
         </form>}
-        {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}</li>)}</ul></section>}
+        {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}{item.receiving_account_code?' · '+item.receiving_account_code:''}</li>)}</ul></section>}
         {terminal&&<p role="status">{STATUS[detail.status]}</p>}
         {detail.verified_credit_reference&&<p className={styles.evidenceDetail}>Verified credit: {detail.verified_credit_reference}</p>}
+        {detail.receiving_account_code&&<p>Receiving account: {detail.receiving_account_code}</p>}
         {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>}
         {detail.status==='received_pending_posting'&&<a href="/cashflow/ledger">Open Accounting ledger</a>}
       </>}

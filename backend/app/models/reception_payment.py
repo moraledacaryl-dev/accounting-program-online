@@ -20,6 +20,8 @@ class ReceptionPaymentObservation(Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(16, 2), nullable=False)
     issuer_receipt_no: Mapped[str | None] = mapped_column(String(120))
     online_reference: Mapped[str | None] = mapped_column(String(120))
+    normalized_online_reference: Mapped[str | None] = mapped_column(String(120), index=True)
+    normalized_receipt_no: Mapped[str | None] = mapped_column(String(120), index=True)
     online_key: Mapped[str | None] = mapped_column(String(64), unique=True)
     receipt_key: Mapped[str | None] = mapped_column(String(64), unique=True)
     missing_reference_reason: Mapped[str | None] = mapped_column(Text)
@@ -37,6 +39,9 @@ class ReceptionPaymentObservation(Base):
     review_reason: Mapped[str | None] = mapped_column(Text)
     verified_credit_date: Mapped[date | None] = mapped_column(Date)
     verified_credit_reference: Mapped[str | None] = mapped_column(String(120))
+    normalized_credit_reference: Mapped[str | None] = mapped_column(String(120), index=True)
+    verified_receiving_account_id: Mapped[int | None] = mapped_column(ForeignKey('financial_accounts.id'))
+    verified_receiving_account_code: Mapped[str | None] = mapped_column(String(80))
     verified_credit_key: Mapped[str | None] = mapped_column(String(64), unique=True)
     # Link only to an existing authoritative record; never create a payment here.
     existing_transaction_id: Mapped[int | None] = mapped_column(ForeignKey('money_transactions.id'), unique=True)
@@ -46,6 +51,7 @@ class ReceptionPaymentObservation(Base):
         CheckConstraint("amount > 0", name='ck_reception_payment_positive'),
         CheckConstraint("method IN ('bank_transfer','gcash')", name='ck_reception_payment_online_only'),
         CheckConstraint("status IN ('unconfirmed','discrepancy','received_pending_posting','linked_existing')", name='ck_reception_payment_status'),
+        CheckConstraint("status NOT IN ('received_pending_posting','linked_existing') OR (verified_receiving_account_id IS NOT NULL AND verified_receiving_account_code IS NOT NULL AND verified_credit_key IS NOT NULL)",name='ck_reception_verified_destination'),
     )
 
 class ReceptionPaymentDecision(Base):
@@ -59,6 +65,8 @@ class ReceptionPaymentDecision(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     credit_date: Mapped[date | None] = mapped_column(Date)
     credit_reference: Mapped[str | None] = mapped_column(String(120))
+    receiving_account_id: Mapped[int | None] = mapped_column(ForeignKey('financial_accounts.id'))
+    receiving_account_code: Mapped[str | None] = mapped_column(String(80))
     credit_amount: Mapped[Decimal | None] = mapped_column(Numeric(16, 2))
     existing_transaction_id: Mapped[int | None] = mapped_column(ForeignKey('money_transactions.id'))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

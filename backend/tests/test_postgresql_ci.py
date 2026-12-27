@@ -28,6 +28,9 @@ def test_postgresql_migration_head_and_auth_security_tables_exist():
         columns = set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'")).scalars())
         assert {'must_change_password', 'session_version'} <= columns
         tables = set(connection.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'")).scalars())
+    with engine.connect() as connection:
+        fields=set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='reception_payment_observations'")).scalars())
+        assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference','verified_credit_key'} <= fields
     for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots','reception_payment_observations','reception_payment_decisions'):
         assert table in tables
 
@@ -144,40 +147,44 @@ def test_postgresql_reception_payment_retry_and_independent_review_are_concurren
             currency='PHP',is_active=True,requires_daily_reconciliation=True,requires_physical_count=True)
         staff=User(username=f'test-receipt-{marker}',role='front_desk',hashed_password='fictional',is_active=True,must_change_password=False)
         owner=User(username=f'test-owner-{marker}',role='owner',hashed_password='fictional',is_active=True,must_change_password=False)
-        db.add_all([drawer,staff,owner]);db.flush()
+        bank=FinancialAccount(code=f'BANK-{marker}',name='Fictional bank credit',account_type='bank',currency='PHP',is_active=True,requires_physical_count=False)
+        wallet=FinancialAccount(code=f'WALLET-{marker}',name='Fictional GCash credit',account_type='ewallet',subtype='gcash',currency='PHP',is_active=True,requires_physical_count=False)
+        db.add_all([drawer,staff,owner,bank,wallet]);db.flush()
         canonical=str(100000000+staff.id)
         db.add(ExternalEmployeeReference(external_source=STAFF_SOURCE,source_staff_id=canonical,
             employee_code=f'TEST-{marker}',display_name='Fictional Reception',department='Reception',primary_department='Front Desk',active=True))
         db.commit()
         staff_id,owner_id,drawer_id,drawer_code=staff.id,owner.id,drawer.id,drawer.code
+        bank_id,bank_code,wallet_id,wallet_code=bank.id,bank.code,wallet.id,wallet.code
     monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_SCOPE_ENABLED','true')
     monkeypatch.setenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID',str(drawer_id))
     monkeypatch.setenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE',drawer_code)
     monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_STAFF_USER_LINKS_JSON','{"%s":"%s"}'%(staff_id,canonical))
     monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_REVIEWER_IDS_JSON','["%s"]'%owner_id)
     monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED','true')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"%s":"%s","%s":"%s"}'%(bank_id,bank_code,wallet_id,wallet_code))
     monkeypatch.setattr(svc,'business_today',lambda:'2026-12-27')
     ref=f'BANK-{marker}'
     payload=svc.PaymentInput(request_key=uuid4(),payment_date=date(2026,12,26),method='bank_transfer',
         amount=Decimal('471.23'),online_reference=ref,issuer_receipt_no=f'RECEIPT-{marker}')
-    def race(fn):
+    def race(fn,other=None):
         barrier=Barrier(2)
-        def worker():
+        def worker(action):
             barrier.wait(timeout=10)
             with SessionLocal() as db:
                 try:
-                    return ('ok',fn(db))
+                    return ('ok',action(db))
                 except HTTPException as exc:
                     return ('error',exc.status_code)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            futures=[pool.submit(worker),pool.submit(worker)]
+            futures=[pool.submit(worker,fn),pool.submit(worker,other or fn)]
             return [f.result(timeout=25) for f in futures]
     submitted=race(lambda db:svc.submit_observation(db,staff_id,payload))
     assert all(kind=='ok' for kind,_ in submitted)
     ids={row['id'] for _,row in submitted};assert len(ids)==1
     observation_id=ids.pop()
     decision=svc.DecisionInput(expected_revision=1,action='confirm_online_credit',reason='Fictional independent credit',
-        credit_date=date(2026,12,26),credit_amount=Decimal('471.23'),credit_reference=ref)
+        credit_date=date(2026,12,26),credit_amount=Decimal('471.23'),credit_reference=ref,receiving_account_id=bank_id)
     reviewed=race(lambda db:svc.review_observation(db,owner_id,observation_id,decision))
     assert sorted(kind for kind,_ in reviewed)==['error','ok']
     assert [value for kind,value in reviewed if kind=='error']==[409]
@@ -186,3 +193,29 @@ def test_postgresql_reception_payment_retry_and_independent_review_are_concurren
         assert db.query(ReceptionPaymentDecision).filter_by(observation_id=observation_id).count()==1
         assert db.get(ReceptionPaymentObservation,observation_id).status=='received_pending_posting'
         assert db.query(MoneyTransaction).filter_by(reference_no=ref).count()==0
+
+    # No reported online reference on either observation: independent simultaneous
+    # decisions can discover a matching short reference across dates/providers.
+    # Only one can confirm. The other remains held, never creates a ledger row.
+    import base64
+    monkeypatch.setattr(svc,'scan_quarantined_file',lambda _:None)
+    def missing(method,day,suffix):
+        return svc.PaymentInput(request_key=uuid4(),payment_date=day,method=method,amount=Decimal('19.99'),
+            missing_reference_reason='Fictional reference unavailable',photo_mime='image/png',
+            photo_base64=base64.b64encode(b'\x89PNG\r\n\x1a\n'+suffix.encode()).decode())
+    with SessionLocal() as db:
+        a=svc.submit_observation(db,staff_id,missing('bank_transfer',date(2026,12,25),marker+'A'))['id']
+        b=svc.submit_observation(db,staff_id,missing('gcash',date(2026,12,26),marker+'B'))['id']
+    short_ref='SHARED'+marker
+    d1=svc.DecisionInput(expected_revision=1,action='confirm_online_credit',reason='Fictional credit A',
+        credit_date=date(2026,12,25),credit_amount=Decimal('19.99'),credit_reference=short_ref,receiving_account_id=bank_id)
+    d2=svc.DecisionInput(expected_revision=1,action='confirm_online_credit',reason='Fictional credit B',
+        credit_date=date(2026,12,26),credit_amount=Decimal('19.99'),credit_reference='SHARED-'+marker,receiving_account_id=wallet_id)
+    outcome=race(lambda db:svc.review_observation(db,owner_id,a,d1),lambda db:svc.review_observation(db,owner_id,b,d2))
+    assert sorted(kind for kind,_ in outcome)==['error','ok']
+    assert [value for kind,value in outcome if kind=='error']==[409]
+    with SessionLocal() as db:
+        records=[db.get(ReceptionPaymentObservation,x) for x in [a,b]]
+        assert sum(x.status=='received_pending_posting' for x in records)==1
+        assert sum(x.verified_credit_key is not None for x in records)==1
+        assert db.query(MoneyTransaction).filter_by(reference_no=short_ref).count()==0

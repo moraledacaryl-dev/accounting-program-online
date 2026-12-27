@@ -20,6 +20,7 @@ async function fixture(page,{role='front_desk',denied=false,failOnce=false}={}){
       if(denied)return route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({detail:'Synthetic unavailable'})});
       if(p===path+'/own'||p===path+'/owner')body=[record];
       if(p===path+'/owner/108')body=record;
+      if(p===path+'/owner/destinations')body=[{id:501,code:'DEMO-GCASH',name:'Fictional GCash destination',method:'gcash'},{id:502,code:'DEMO-BANK',name:'Fictional bank destination',method:'bank_transfer'}];
       if(p===path+'/submit'){
         submitted.push(req.postDataJSON());
         if(failOnce&&submitted.length===1)return route.fulfill({status:503,contentType:'application/json',body:'{"detail":"Synthetic retry needed"}'});
@@ -63,6 +64,7 @@ for(const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:8
     await expect(drawer.getByLabel('Booking reference',{exact:true})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
     expect(f.submitted).toHaveLength(0);
+    expect(f.calls.some(x=>x.p===path+'/owner/destinations')).toBe(false);
   });
 }
 
@@ -97,6 +99,10 @@ test('exact owner confirmation uses independent credit evidence, not staff amoun
   const drawer=page.getByRole('dialog',{name:'Payment confirmation'});
   await expect(drawer.getByRole('link',{name:'Open receipt photo'})).toBeVisible();
   await expect(drawer.getByLabel('Actual credit reference',{exact:true})).toHaveValue('');
+  const accounts=drawer.getByLabel('Receiving account',{exact:true});
+  await expect(accounts).toHaveValue('');
+  await expect(accounts.getByRole('option',{name:'Fictional bank destination · DEMO-BANK'})).toHaveCount(0);
+  await accounts.selectOption('501');
   await expect(drawer.getByLabel('Actual credit date',{exact:true})).toHaveValue('');
   await expect(drawer.getByLabel('Actual credit amount',{exact:true})).toHaveValue('');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
@@ -107,7 +113,7 @@ test('exact owner confirmation uses independent credit evidence, not staff amoun
   await drawer.getByRole('button',{name:'Save review',exact:true}).click();
   await expect(page.getByText('Credit confirmed; accounting posting is still pending.',{exact:true})).toBeVisible();
   await expect(page.locator('tbody').getByText('Received • posting pending',{exact:true})).toBeVisible();
-  expect(f.submitted[0]).toEqual({expected_revision:1,action:'confirm_online_credit',reason:'Fictional bank evidence independently checked',credit_date:demo.payment_date,credit_amount:demo.amount,credit_reference:demo.online_reference,existing_transaction_id:null});
+  expect(f.submitted[0]).toEqual({expected_revision:1,action:'confirm_online_credit',reason:'Fictional bank evidence independently checked',credit_date:demo.payment_date,credit_amount:demo.amount,credit_reference:demo.online_reference,receiving_account_id:501,existing_transaction_id:null});
 });
 
 for(const role of ['front_desk','owner','admin']){
