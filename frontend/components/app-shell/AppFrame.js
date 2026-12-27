@@ -45,6 +45,21 @@ export default function AppFrame({ children }) {
     );
   }
 
+  // Reception is a direct-entry, independently authorized read-only surface.
+  // Keep the standard authentication guard, but do not offer Accounting's
+  // general navigation or header actions from this workflow.
+  if (pathname === '/reception-transactions') {
+    return (
+      <>
+        <AccessibilityEnhancer />
+        <a className="skip-link" href="#main-content">Skip to main content</a>
+        <main id="main-content" className="main" data-route={pathname} tabIndex="-1">
+          <RouteGuard>{children}</RouteGuard>
+        </main>
+      </>
+    );
+  }
+
   if (!loaded || !user) {
     return (
       <main id="main-content" className="main" tabIndex="-1">
