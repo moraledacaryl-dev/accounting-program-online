@@ -125,3 +125,42 @@ def test_forwarded_source_is_not_private(context):
         assert client.get("/booking-source-evidence", headers={
             "X-Reception-Booking-Key": KEY, header: "127.0.0.1"
         }).status_code == 404
+
+def test_mirror_list_scoped_default_off_and_minimal_rows(context, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    db, client = context
+    path = "/booking-mirror-list"
+    headers = {"X-Reception-Booking-Key": KEY}
+    assert client.get(path, headers=headers).status_code == 503
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
+    assert client.get(path).status_code == 401
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    for key, prop in (("known", "123"), ("other", "456")):
+        add_map(db, key, prop, "synced", now.isoformat())
+        row = db.query(Beds24BookingMap).filter_by(beds24_booking_id=key).one()
+        row.beds24_check_in = day.isoformat()
+        row.beds24_check_out = (day + timedelta(days=1)).isoformat()
+        row.beds24_room_name = "Garden Suite"
+        row.beds24_unit_name = "Room 5"
+        row.beds24_num_adult = 2
+        row.beds24_num_child = 1
+        row.beds24_total_balance = 450
+        row.raw_snapshot = json.dumps({"status": "confirmed", "totalBalance": 450, "currency": "PHP", "email": "secret@example.test"})
+    db.commit()
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    result = response.json()
+    assert result["complete_manifest_verified"] is False
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["guest_count"] == 3
+    assert result["rows"][0]["unit_name"] == "Room 5"
+    assert result["rows"][0]["mirrored_balance_php"] == "450.00"
+    assert "secret" not in response.text and '"other"' not in response.text
+    assert client.get(path, headers={**headers, "X-Forwarded-For": "127.0.0.1"}).status_code == 404
+    row = db.query(Beds24BookingMap).filter_by(beds24_booking_id="known").one()
+    row.raw_snapshot = '{"status":"unknown future status","currency":"PHP","totalBalance":450}'
+    db.commit()
+    assert client.get(path, headers=headers).json()["rows"] == []
