@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Drawer from '../../../components/ui/Drawer';
 import InputActionModal from '../../../components/InputActionModal';
 import ReceivablesTable from '../../../components/cashflow/ReceivablesTable';
 import SettlementModal from '../../../components/cashflow/SettlementModal';
@@ -34,6 +35,7 @@ const EMPTY_FORM = {
 
 export default function ReceivablesPage() {
   const { can } = useCurrentUser();
+  const canManage = can('cashflow.money_in');
   const [accounts, setAccounts] = useState([]);
   const [rows, setRows] = useState([]);
   const [form, setForm] = useState({ ...EMPTY_FORM });
@@ -41,6 +43,10 @@ export default function ReceivablesPage() {
   const [reverseTarget, setReverseTarget] = useState(null);
   const [collectionForm, setCollectionForm] = useState({ amount: '', financial_account_id: '', payment_method: 'cash', reference_no: '', notes: '', auto_post_accounting: false });
   const [editingId, setEditingId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [savingBalance, setSavingBalance] = useState(false);
+  const savingBalanceRef = useRef(false);
+  const initialBalance = useRef({ ...EMPTY_FORM });
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -59,8 +65,12 @@ export default function ReceivablesPage() {
 
   async function submit(e) {
     e.preventDefault();
+    if (!canManage || savingBalanceRef.current || !isSubmittable()) return;
+    savingBalanceRef.current = true;
+    setSavingBalance(true);
     setError('');
     setNotice('');
+    let saved = false;
     try {
       const payload = {
         source_type: form.source_type || null,
@@ -82,12 +92,34 @@ export default function ReceivablesPage() {
         await createReceivable(payload);
         setNotice('Balance saved.');
       }
+      saved = true;
+      setFormOpen(false);
       setForm({ ...EMPTY_FORM, transaction_date: form.transaction_date });
       setEditingId(null);
       await load();
     } catch (err) {
-      setError(err.message || 'Failed to save balance.');
+      setError(saved ? 'Balance saved, but the list could not refresh. Refresh the page before entering it again.' : (err.message || 'Failed to save balance.'));
+    } finally {
+      savingBalanceRef.current = false;
+      setSavingBalance(false);
     }
+  }
+
+  const closeBalanceForm = useCallback(() => {
+    setFormOpen(false);
+    setEditingId(null);
+    setError('');
+  }, []);
+
+  function openNewBalance() {
+    if (!canManage) return;
+    const blank = { ...EMPTY_FORM, transaction_date: todayISO() };
+    initialBalance.current = blank;
+    setForm(blank);
+    setEditingId(null);
+    setError('');
+    setNotice('');
+    setFormOpen(true);
   }
 
   function onCollect(row) {
@@ -137,8 +169,9 @@ export default function ReceivablesPage() {
   }
 
   function editRow(row) {
+    if (!canManage) return;
     setEditingId(row.id);
-    setForm({
+    const snapshot = {
       source_type: row.source_type || '',
       source_id: row.source_id ? String(row.source_id) : '',
       counterparty_name: row.counterparty_name || '',
@@ -150,7 +183,12 @@ export default function ReceivablesPage() {
       status: row.status || 'open',
       notes: row.notes || '',
       bir_include: !!row.bir_include,
-    });
+    };
+    initialBalance.current = snapshot;
+    setForm(snapshot);
+    setError('');
+    setNotice('');
+    setFormOpen(true);
   }
 
   async function runAction(action, successMessage) {
@@ -190,68 +228,21 @@ export default function ReceivablesPage() {
     <div className="stack">
 
       <section className="section">
-        <h1>Payments to Receive</h1>
-        <p className="muted">Receive payments for guest, OTA, event, and company balances without needing journal knowledge.</p>
-        {editingId ? <p className="small muted">Editing balance #{editingId}</p> : null}
-        {!!notice && <p className="success-text">{notice}</p>}
-        {!!error && <p className="error-text">{error}</p>}
-      </section>
-
-      <section className="section">
-        <h2>{editingId ? 'Edit Balance' : 'Add Balance to Collect'}</h2>
-        <form onSubmit={submit} onKeyDown={(event) => shouldPreventEnterSubmit(event, isSubmittable)}>
-          <div className="form-grid">
-            <label>Customer / Source<input required value={form.counterparty_name} onChange={(e) => setForm((f) => ({ ...f, counterparty_name: e.target.value }))} /></label>
-            <label>Type
-              <select value={form.receivable_type} onChange={(e) => setForm((f) => ({ ...f, receivable_type: e.target.value }))}>
-                <option value="guest_balance">Guest balance</option>
-                <option value="ota_receivable">OTA receivable</option>
-                <option value="event_balance">Event balance</option>
-                <option value="corporate_receivable">Company / group billing</option>
-              </select>
-            </label>
-            <label>Date<input type="date" value={form.transaction_date} onChange={(e) => setForm((f) => ({ ...f, transaction_date: e.target.value }))} /></label>
-            <label>Due Date<input type="date" value={form.due_date} onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))} /></label>
-            <label>Total Amount<input required type="number" min="0.01" step="0.01" value={form.gross_amount} onChange={(e) => setForm((f) => ({ ...f, gross_amount: e.target.value }))} /></label>
-            {editingId ? (
-              <>
-                <label>Collected to Date<input readOnly value={form.amount_collected} /></label>
-                <label>Status<input readOnly value={form.status} /></label>
-              </>
-            ) : null}
-            <label>Include in BIR
-              <select value={String(form.bir_include)} onChange={(e) => setForm((f) => ({ ...f, bir_include: e.target.value === 'true' }))}>
-                <option value="false">No</option>
-                <option value="true">Yes</option>
-              </select>
-            </label>
-          </div>
-          {!editingId ? <p className="small muted">New balances start unpaid. Use Collect after saving to record money received into a financial account.</p> : null}
-          <label>Notes<textarea value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} /></label>
-          <div className="row wrap">
-            <button type="submit">{editingId ? 'Update Balance' : 'Save Balance'}</button>
-            {editingId && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  setEditingId(null);
-                  setForm({ ...EMPTY_FORM, transaction_date: todayISO() });
-                }}
-              >
-                Cancel Edit
-              </button>
-            )}
-          </div>
-        </form>
+        <div className="section-title-row">
+          <div><h1>Payments to Receive</h1>
+            <p className="muted">Guest, OTA, event and company balances.</p></div>
+          {canManage && <button type="button" onClick={openNewBalance} disabled={savingBalance}>Add Balance</button>}
+        </div>
+        {!!notice && <p className="success-text" role="status">{notice}</p>}
+        {!!error && !formOpen && <p className="error-text" role="alert">{error}</p>}
       </section>
 
       <section className="section">
         <h2>Open Payments to Receive</h2>
-        <ReceivablesTable
+        <div className="table-wrap" role="region" aria-label="Receivable register" tabIndex={0}><ReceivablesTable
           rows={rows}
           onCollect={onCollect}
-          renderActions={(row) => (
+          renderActions={(row) => !canManage ? <span className="muted">Read only</span> : (
             <div className="row wrap">
               {can('cashflow.money_in') && Number(row.balance_due || 0) > 0 && (
                 <button type="button" className="secondary" onClick={() => onCollect(row)}>Collect</button>
@@ -289,8 +280,53 @@ export default function ReceivablesPage() {
               )}
             </div>
           )}
-        />
+        /></div>
       </section>
+
+      <Drawer
+        open={canManage && formOpen}
+        onClose={closeBalanceForm}
+        title={editingId ? 'Edit Balance' : 'Add Balance to Collect'}
+        description={editingId ? `Balance #${editingId} · existing collections and status are read only.` : 'Record the amount owed. Collect payments separately.'}
+        size="large"
+        eyebrow="Payments to Receive"
+        busy={savingBalance}
+        dirty={JSON.stringify(form) !== JSON.stringify(initialBalance.current)}
+        footer={<button type="submit" form="receivable-balance-form" disabled={savingBalance}>{savingBalance ? 'Saving…' : editingId ? 'Update Balance' : 'Save Balance'}</button>}
+      >
+        {!!error && <p className="error-text" role="alert">{error}</p>}
+        <form id="receivable-balance-form" className="stack" onSubmit={submit} onKeyDown={(event) => shouldPreventEnterSubmit(event, isSubmittable)}>
+          <div className="form-grid">
+            <label>Customer / Source<input required value={form.counterparty_name} onChange={(e) => setForm((f) => ({ ...f, counterparty_name: e.target.value }))} /></label>
+            <label>Type
+              <select aria-label="Type" value={form.receivable_type} onChange={(e) => setForm((f) => ({ ...f, receivable_type: e.target.value }))}>
+                <option value="guest_balance">Guest balance</option>
+                <option value="ota_receivable">OTA receivable</option>
+                <option value="event_balance">Event balance</option>
+                <option value="corporate_receivable">Company / group billing</option>
+              </select>
+            </label>
+            <label>Date<input type="date" value={form.transaction_date} onChange={(e) => setForm((f) => ({ ...f, transaction_date: e.target.value }))} /></label>
+            <label>Due Date<input type="date" value={form.due_date} onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))} /></label>
+            <label>Total Amount<input required type="number" min="0.01" step="0.01" value={form.gross_amount} onChange={(e) => setForm((f) => ({ ...f, gross_amount: e.target.value }))} /></label>
+            {editingId ? (
+              <>
+                <label>Collected to Date<input readOnly value={form.amount_collected} /></label>
+                <label>Status<input readOnly value={form.status} /></label>
+              </>
+            ) : null}
+            <label>Include in BIR
+              <select aria-label="Include in BIR" value={String(form.bir_include)} onChange={(e) => setForm((f) => ({ ...f, bir_include: e.target.value === 'true' }))}>
+                <option value="false">No</option>
+                <option value="true">Yes</option>
+              </select>
+            </label>
+          </div>
+          {!editingId ? <p className="small muted">New balances start unpaid. Use Collect after saving to record money received into a financial account.</p> : null}
+          <label>Notes<textarea aria-label="Notes" value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} /></label>
+
+        </form>
+      </Drawer>
 
       <SettlementModal
         target={collectionTarget ? {
