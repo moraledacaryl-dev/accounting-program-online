@@ -81,11 +81,15 @@ for (const role of ['owner', 'staff']) test(`Reception direct-entry drawer is re
   await expect(page.locator('.sidebar,.section-navigation,form')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Refresh drawer' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  // The status message is distinct from nullable reconciliation values, which
+  // can also read "Unavailable" even when the projection is valid.
+  const drawerStatus = page.locator('main[data-route="/reception-transactions"] p[role="status"]');
+  await expect(drawerStatus).toHaveText('Current ledger summary');
   // A revoked allowlist or temporary outage must clear already displayed values.
   for (const [code, label] of [[403, 'Access restricted'], [503, 'Unavailable']]) {
     status = code;
     await page.getByRole('button', { name: 'Refresh drawer' }).click();
-    await expect(page.getByText(label, { exact: true })).toBeVisible();
+    await expect(drawerStatus).toHaveText(label);
     await expect(page.getByText('PHP 122.0000', { exact: true })).toHaveCount(0);
     status = 200;
     await page.getByRole('button', { name: 'Refresh drawer' }).click();
@@ -93,7 +97,7 @@ for (const role of ['owner', 'staff']) test(`Reception direct-entry drawer is re
   }
   summary = { ...receptionSummary, reconciliation_status: null };
   await page.getByRole('button', { name: 'Refresh drawer' }).click();
-  await expect(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  await expect(drawerStatus).toHaveText('Unavailable');
   await expect(page.getByText('PHP 122.0000', { exact: true })).toHaveCount(0);
   expect(calls.every(([method, url]) => method === 'GET' &&
     ['/api/auth/me', '/api/reception-transactions/daily-drawer-summary'].includes(url))).toBe(true);
