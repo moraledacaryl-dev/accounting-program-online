@@ -132,3 +132,27 @@ test('unavailable review summary does not pretend all queues are empty',async ({
   await expect(grid.getByText('—',{exact:true})).toHaveCount(4);
   await expect(page.getByRole('alert')).toContainText('Synthetic source unavailable');
 });
+
+test('late ledger responses cannot replace the newly selected account', async ({page}) => {
+  await fixture(page);
+  let releaseFirst;
+  const firstDelayed = new Promise(resolve=>{releaseFirst=resolve;});
+  await page.route('**/api/cashflow/ledger?*', async route => {
+    const id = new URL(route.request().url()).searchParams.get('account_id');
+    if (id === '1') await firstDelayed;
+    const row={...ledgerRow,description:id==='1'?'Old selected-account row':id==='2'?'Current selected-account row':'All accounts row',account_id:id==='2'?2:1};
+    return route.fulfill({status:200, contentType:'application/json', body:JSON.stringify({rows:[row],transaction_count:1,reconciliation_count:0,money_in_total:25,money_out_total:0})});
+  });
+  await page.goto('/cashflow/ledger');
+  await expect(page.getByText('All accounts row',{exact:true})).toBeVisible();
+  const firstRequest = page.waitForRequest(request=>new URL(request.url()).searchParams.get('account_id')==='1');
+  await page.getByLabel('Account',{exact:true}).selectOption('1');
+  await firstRequest;
+  await page.getByLabel('Account',{exact:true}).selectOption('2');
+  await expect(page.getByText('Current selected-account row',{exact:true})).toBeVisible();
+  const oldResponse=page.waitForResponse(response=>new URL(response.url()).searchParams.get('account_id')==='1');
+  releaseFirst();
+  await oldResponse;
+  await expect(page.getByText('Current selected-account row',{exact:true})).toBeVisible();
+  await expect(page.getByText('Old selected-account row',{exact:true})).toHaveCount(0);
+});

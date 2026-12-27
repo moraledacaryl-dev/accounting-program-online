@@ -38,32 +38,38 @@
 }
 @media (max-width: 760px) {
   .main .cash-workspace .cash-view-nav .unified-tabs {
-    display: grid;
+    /* Retire the old cash-wide horizontal rail's important display/width overrides only for this local view switcher. */
+    display: grid !important;
     grid-template-columns: repeat(2,minmax(0,1fr));
     gap: 4px;
     overflow-x: visible;
+    scroll-snap-type: none;
   }
   .main .cash-workspace .cash-view-nav .unified-tabs .tab {
-    width: 100%;
+    width: 100% !important;
+    flex: initial !important;
     min-width: 0;
     min-height: 44px;
     white-space: normal;
+    scroll-snap-align: none;
     overflow-wrap: anywhere;
     line-height: 1.25;
     text-align: center;
     padding: 6px 8px;
   }
   .main .cash-workspace .cash-view-nav .unified-tabs .tab:last-child { grid-column: 1 / -1; }
-  .main .cash-workspace .cash-entry-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-start;
+  .main .cash-workspace .workspace-hero .cash-entry-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit,minmax(76px,1fr));
+    gap: 6px;
     width: 100%;
   }
-  .main .cash-workspace .cash-entry-actions button {
-    flex: 1 1 auto;
+  .main .cash-workspace .workspace-hero .cash-entry-actions button {
+    grid-column: auto;
     min-height: 44px;
     min-width: 0;
+    padding-inline: 7px;
+    white-space: normal;
   }
   .main .cash-workspace > .cash-overview-metrics {
     display: grid;

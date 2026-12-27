@@ -198,8 +198,7 @@ export default function ReviewInboxPage() {
           <div className="eyebrow">Integration review</div>
           <h1>Review Inbox</h1>
           <p className="muted">
-            Review each external financial event once. Cash items enter Cash & Treasury; non-cash items become journals,
-            payables, receivables, folio links, or accounting references.
+            Review each connected-app event once before accepting it into Accounting.
           </p>
         </div>
         <button type="button" onClick={refreshInbox} disabled={loading}>Refresh inbox</button>
