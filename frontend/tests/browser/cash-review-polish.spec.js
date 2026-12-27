@@ -54,18 +54,18 @@ for (const viewport of [{width:1920,height:1080},{width:1536,height:864},{width:
     await expect(page.getByText(fixtureAccounts[0].name+' running balance and reconciliation history.',{exact:true})).toBeVisible();
     await actions.getByRole('button',{name:'Money In',exact:true}).click();
     const drawer=page.locator('.workspace-drawer');
-    await expect(drawer.getByLabel('Financial Account',{exact:true})).toHaveValue('1');
+    await expect(drawer.getByRole('combobox',{name:/^Financial Account\b/})).toHaveValue('1');
     await expect(drawer.getByLabel('Amount',{exact:true})).toHaveAttribute('min','0.01');
     await expect(drawer.getByRole('button',{name:'Save Money In',exact:true})).toBeVisible();
     await drawer.getByRole('button',{name:'Close',exact:true}).click();
     await actions.getByRole('button',{name:'Money Out',exact:true}).click();
-    await expect(drawer.getByLabel('Financial Account',{exact:true})).toHaveValue('1');
+    await expect(drawer.getByRole('combobox',{name:/^Financial Account\b/})).toHaveValue('1');
     await drawer.getByRole('button',{name:'Close',exact:true}).click();
     await tabs.getByRole('button',{name:'Transfers',exact:true}).click();
     await expect(page.getByRole('button',{name:'New Transfer',exact:true})).toHaveCount(1);
     await page.getByRole('button',{name:'New Transfer',exact:true}).click();
-    await expect(drawer.getByLabel('From',{exact:true})).toBeVisible();
-    await expect(drawer.getByLabel('To',{exact:true})).toBeVisible();
+    await expect(drawer.getByRole('combobox',{name:/^From\b/})).toBeVisible();
+    await expect(drawer.getByRole('combobox',{name:/^To\b/})).toBeVisible();
     await drawer.getByRole('button',{name:'Close',exact:true}).click();
     await tabs.getByRole('button',{name:'Daily Close & Reconciliation',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Daily Close',exact:true})).toBeVisible();
@@ -130,7 +130,7 @@ test('unavailable review summary does not pretend all queues are empty',async ({
   await page.goto('/review-inbox');
   const grid=page.getByRole('region',{name:'Review event counts'});
   await expect(grid.getByText('—',{exact:true})).toHaveCount(4);
-  await expect(page.getByRole('alert')).toContainText('Synthetic source unavailable');
+  await expect(page.getByRole('alert').filter({hasText:'Synthetic source unavailable'})).toContainText('Synthetic source unavailable');
 });
 
 test('late ledger responses cannot replace the newly selected account', async ({page}) => {

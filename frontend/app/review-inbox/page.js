@@ -198,7 +198,7 @@ export default function ReviewInboxPage() {
           <div className="eyebrow">Integration review</div>
           <h1>Review Inbox</h1>
           <p className="muted">
-            Review each connected-app event once before accepting it into Accounting.
+            Review each external financial event once.
           </p>
         </div>
         <button type="button" onClick={refreshInbox} disabled={loading}>Refresh inbox</button>
