@@ -230,6 +230,8 @@ def test_exact_destination_and_optional_historical_receipt(context,monkeypatch):
     db.get(FinancialAccount,501).is_active=True;db.commit()
     monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"501":"WRONG-CODE"}')
     reject(503,lambda:svc.owner_destinations(db,12))
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"502":"TEST-BANK"}')
+    reject(503,lambda:svc.submit_observation(db,11,payload(issuer_receipt_no=None,online_reference='MISSING-GCASH-ACCOUNT')))
     monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON','{"501":"TEST-GCASH","502":"TEST-BANK"}')
     linked=svc.review_observation(db,12,staff['id'],decision())
     assert linked['receiving_account_code']=='TEST-GCASH'

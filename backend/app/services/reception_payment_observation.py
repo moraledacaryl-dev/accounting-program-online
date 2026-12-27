@@ -243,6 +243,8 @@ def submit_observation(db, user_id, payload):
         raise HTTPException(409, 'Use the original payment in its source app; do not enter it twice.')
     if payload.method not in ONLINE_METHODS:
         raise HTTPException(409, 'Cash capture is held until drawer custody, count and independent review are verified.')
+    if not any(x['method']==payload.method for x in _destinations(db).values()):
+        raise HTTPException(503,'This online payment method is unavailable for review.')
     _validate_date(payload.payment_date)
     online, receipt = _ref(payload.online_reference), _ref(payload.issuer_receipt_no)
     missing_reason = _clean(payload.missing_reference_reason)
