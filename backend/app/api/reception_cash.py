@@ -161,6 +161,11 @@ def daily_drawer_summary(response: Response, x_reception_cash_key: str | None = 
     """Current-day ledger movement, NOT cash sales, revenue or all collections."""
     response.headers.update(NO_STORE)
     account_id, account_code = authenticate("ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED", x_reception_cash_key)
+    return read_drawer_summary(db, account_id, account_code)
+
+
+def read_drawer_summary(db: Session, account_id: int, account_code: str):
+    """Shared validated projection; callers must authenticate and authorize first."""
     day = business_today()
     tx, tr = MoneyTransaction, AccountTransfer
     incoming = and_(tx.financial_account_id == account_id, tx.direction == "in")

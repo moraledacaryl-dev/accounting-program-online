@@ -253,3 +253,46 @@ def test_undated_posted_effect_is_not_a_silent_zero(ctx):
     response = client.get(SUMMARY, headers=HEADERS)
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_named_browser_drawer_view_is_separately_gated_and_never_writes(ctx, monkeypatch):
+    from types import SimpleNamespace
+    from app.api.deps import get_current_user
+    from app.api.reception_transactions import allowed_user_ids
+    db, account, client = ctx
+    path = "/api/reception-transactions/daily-drawer-summary"
+    monkeypatch.delenv("ACCOUNTING_RECEPTION_BROWSER_ENABLED", raising=False)
+    assert client.get(path).status_code == 401
+    user = SimpleNamespace(id=123, username="fictional-reception", is_active=True, must_change_password=False)
+    client.app.dependency_overrides[get_current_user] = lambda: user
+    try:
+        assert client.get(path).status_code == 403
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_BROWSER_ENABLED", "true")
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_BROWSER_USER_IDS", "124")
+        assert client.get(path).status_code == 403
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_BROWSER_USER_IDS", "123,123")
+        assert client.get(path).status_code == 403
+        assert allowed_user_ids("001,123") == set()
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_BROWSER_USER_IDS", "123")
+        before = (db.query(MoneyTransaction).count(), db.query(AccountTransfer).count(),
+                  db.query(CashReconciliation).count())
+        result = client.get(path, params={"account_id": account.id + 1, "date": "2000-01-01"})
+        assert result.status_code == 200, result.text
+        assert result.headers["cache-control"] == "no-store"
+        expected = client.get(SUMMARY, headers=HEADERS).json()
+        assert {key: value for key, value in result.json().items() if key != "retrieved_at"} == {
+            key: value for key, value in expected.items() if key != "retrieved_at"}
+        assert result.json()["business_date"] == business_today()
+        assert client.post(path, json={}).status_code == 405
+        assert before == (db.query(MoneyTransaction).count(), db.query(AccountTransfer).count(),
+                          db.query(CashReconciliation).count())
+        user.is_active = False
+        assert client.get(path).status_code == 403
+        user.is_active = True
+        user.must_change_password = True
+        assert client.get(path).status_code == 403
+        user.must_change_password = False
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED", "false")
+        assert client.get(path).status_code == 503
+    finally:
+        client.app.dependency_overrides.pop(get_current_user, None)
