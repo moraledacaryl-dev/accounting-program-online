@@ -323,7 +323,7 @@ export default function ReceivablesPage() {
             </label>
           </div>
           {!editingId ? <p className="small muted">New balances start unpaid. Use Collect after saving to record money received into a financial account.</p> : null}
-          <label>Notes<textarea value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} /></label>
+          <label>Notes<textarea aria-label="Notes" value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} /></label>
 
         </form>
       </Drawer>

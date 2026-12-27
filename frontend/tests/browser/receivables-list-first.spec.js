@@ -77,9 +77,11 @@ test('save and edit preserve current source, collection status and existing payl
   await drawer.getByRole('button',{name:'Save Balance',exact:true}).click();
   await expect(page.getByText('Balance saved.',{exact:true})).toBeVisible();
   await expect(page.getByText('Synthetic New Balance',{exact:true})).toBeVisible();
+  await expect(drawer).toHaveCount(0);
   expect(data.mutations[0].payload).toMatchObject({source_type:null,source_id:null,counterparty_name:'Synthetic New Balance',receivable_type:'event_balance',gross_amount:500.25,amount_collected:0,status:'open',due_date:'2027-01-01',notes:'Reviewed synthetic note',bir_include:false});
   await page.getByRole('row').filter({hasText:data.sourceRow.counterparty_name}).getByRole('button',{name:'Edit',exact:true}).click();
   drawer=page.getByRole('dialog',{name:'Edit Balance'});
+  await expect(drawer).toBeVisible();
   await drawer.getByLabel('Notes',{exact:true}).fill('Reviewed synthetic note only');
   await drawer.getByRole('button',{name:'Update Balance',exact:true}).click();
   await expect(page.getByText('Balance updated.',{exact:true})).toBeVisible();
