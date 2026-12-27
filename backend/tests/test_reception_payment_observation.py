@@ -104,7 +104,7 @@ def test_submission_idempotent_and_individual_visibility(context):
     assert svc.list_observations(db,14)==[]
     assert len(svc.list_observations(db,11))==1
     owner=svc.list_observations(db,12,owner=True)[0]
-    assert owner['actor_id']==11 and owner['canonical_staff_id']=='101'
+    assert owner['actor_id']==11 and owner['canonical_staff_id']=='101' and owner['actor_display_name']=='Fictional staff'
     assert 'actor_id' not in svc.list_observations(db,11)[0]
     reject(403,lambda:svc.owner_detail(db,11,first['id']))
     assert db.query(Observation).count()==1
@@ -163,6 +163,7 @@ def test_existing_source_exact_reference_holds_and_only_exact_link(context):
     db.add_all([original,same_amount]);db.commit()
     r=svc.submit_observation(db,11,payload())
     assert r['status']=='discrepancy'
+    assert [x['id'] for x in svc.owner_detail(db,12,r['id'])['existing_payment_candidates']]==[original.id]
     reject(409,lambda:svc.review_observation(db,12,r['id'],decision()))
     reject(409,lambda:svc.review_observation(db,12,r['id'],decision(action='link_existing',existing_transaction_id=same_amount.id)))
     linked=svc.review_observation(db,12,r['id'],decision(action='link_existing',existing_transaction_id=original.id))

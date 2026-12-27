@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.business_clock import business_today
 from app.models.entities import (
-    BookingFolioLine, EventPayment, IntegrationReviewItem,
+    BookingFolioLine, EventPayment, IntegrationReviewItem, ExternalEmployeeReference,
     MoneyTransaction, Record, RecordSettlement, AccountTransfer,
 )
 from app.models.reception_payment import ReceptionPaymentObservation as Observation, ReceptionPaymentDecision
@@ -160,7 +160,7 @@ def _serialize(row, *, owner=False):
                   has_photo=bool(row.photo_sha256), status=row.status, revision=row.revision,
                   created_at=row.created_at.isoformat())
     if owner:
-        result.update(actor_id=row.actor_id, canonical_staff_id=row.canonical_staff_id,
+        result.update(actor_id=row.actor_id, canonical_staff_id=row.canonical_staff_id, actor_display_name=row.actor_display_name,
                       has_candidate_duplicate=row.has_candidate_duplicate, reviewer_id=row.reviewer_id,
                       reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None,
                       review_reason=row.review_reason,
@@ -173,6 +173,13 @@ def _serialize(row, *, owner=False):
 def submit_observation(db, user_id, payload):
     scope = require_payment_scope(db)
     staff_id = policy.staff_actor(db, scope, user_id)
+    names=db.execute(select(ExternalEmployeeReference.display_name).where(
+        ExternalEmployeeReference.external_source==policy.STAFF_SOURCE,
+        ExternalEmployeeReference.source_staff_id==staff_id,
+        ExternalEmployeeReference.active.is_(True))).scalars().all()
+    if len(names)!=1 or not isinstance(names[0],str) or not names[0].strip():
+        raise HTTPException(403,'Canonical Reception identity name unavailable.')
+    actor_name=names[0].strip()
     if payload.source != 'manual':
         raise HTTPException(409, 'Use the original payment in its source app; do not enter it twice.')
     if payload.method not in ONLINE_METHODS:
@@ -202,7 +209,7 @@ def submit_observation(db, user_id, payload):
     receipt_key = _reference_key('receipt', payload.payment_date, 'receipt', receipt)
     duplicate = (_reference_candidates(db, (online, receipt)) or
                  _other_observation_candidates(db, (online, receipt)))
-    row = Observation(actor_id=user_id, canonical_staff_id=staff_id, request_key=request_key,
+    row = Observation(actor_id=user_id, canonical_staff_id=staff_id, actor_display_name=actor_name, request_key=request_key,
                       payload_hash=fingerprint, business_date=payload.payment_date, method=payload.method,
                       amount=payload.amount, issuer_receipt_no=receipt, online_reference=online,
                       online_key=online_key, receipt_key=receipt_key,
@@ -342,6 +349,12 @@ def owner_detail(db,user_id,observation_id):
     result=_serialize(row,owner=True)
     history=db.execute(select(ReceptionPaymentDecision).where(
         ReceptionPaymentDecision.observation_id==row.id).order_by(ReceptionPaymentDecision.revision)).scalars()
+    refs={x.casefold() for x in (row.online_reference,row.verified_credit_reference) if x}
+    candidates=db.execute(select(MoneyTransaction).where(
+        MoneyTransaction.direction=='in',func.lower(func.trim(MoneyTransaction.reference_no)).in_(refs))
+        .order_by(MoneyTransaction.id.desc()).limit(25)).scalars() if refs else []
+    result['existing_payment_candidates']=[dict(id=x.id,reference=x.reference_no,payment_date=x.transaction_date,
+        amount=str(x.amount),method=x.payment_method,status=x.status,source=x.external_source) for x in candidates]
     result['review_history']=[dict(revision=x.revision,reviewer_id=x.reviewer_id,action=x.action,reason=x.reason,
         credit_date=x.credit_date.isoformat() if x.credit_date else None,credit_reference=x.credit_reference,
         credit_amount=str(x.credit_amount) if x.credit_amount is not None else None,

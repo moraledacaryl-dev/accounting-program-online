@@ -12,6 +12,7 @@ class ReceptionPaymentObservation(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     actor_id: Mapped[int] = mapped_column(ForeignKey('users.id'), nullable=False, index=True)
     canonical_staff_id: Mapped[str] = mapped_column(String(20), nullable=False)
+    actor_display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     request_key: Mapped[str] = mapped_column(String(36), nullable=False)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     business_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)

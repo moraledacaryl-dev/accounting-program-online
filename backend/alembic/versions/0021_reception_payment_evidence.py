@@ -13,6 +13,7 @@ def upgrade():
         sa.Column('id', sa.Integer(), primary_key=True),
         sa.Column('actor_id', sa.Integer(), sa.ForeignKey('users.id'), nullable=False),
         sa.Column('canonical_staff_id', sa.String(20), nullable=False),
+        sa.Column('actor_display_name',sa.String(255),nullable=False),
         sa.Column('request_key', sa.String(36), nullable=False),
         sa.Column('payload_hash', sa.String(64), nullable=False),
         sa.Column('business_date', sa.Date(), nullable=False),
