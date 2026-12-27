@@ -34,11 +34,11 @@ function StaffPlanning() {
     <h1>Breakfast choices</h1>
     <p className="muted">Reception and Security can save meal and drink choices for confirmed rooms. Saving a choice does not send a kitchen ticket or charge the guest.</p>
     <div className="row wrap">
-      <label>Service day<select value={day} onChange={e=>{setData(null);setBooking('');setDay(e.target.value);}}><option value={today}>Today</option><option value={tomorrow}>Tomorrow</option></select></label>
+      <label>Service day<select aria-label="Service day" value={day} onChange={e=>{setData(null);setBooking('');setDay(e.target.value);}}><option value={today}>Today</option><option value={tomorrow}>Tomorrow</option></select></label>
       <button type="button" className="secondary" onClick={()=>{setData(null);setBooking('');setRefresh(n=>n+1);}}>Refresh rooms</button>
     </div>
     <p role="status">{status==='Ready'?(data.rooms.length?'Choose a confirmed room':'No confirmed rooms for this day'):status}</p>
-    {data?.service_date===day&&data.rooms.length>0&&<label>Room<select value={booking} onChange={e=>setBooking(e.target.value)}><option value="">Choose a room</option>{data.rooms.map(room=><option key={room.booking_id} value={room.booking_id}>{room.room_name||'Room'} · Booking {room.booking_id}</option>)}</select></label>}
+    {data?.service_date===day&&data.rooms.length>0&&<label>Room<select aria-label="Room" value={booking} onChange={e=>setBooking(e.target.value)}><option value="">Choose a room</option>{data.rooms.map(room=><option key={room.booking_id} value={room.booking_id}>{room.room_name||'Room'} · Booking {room.booking_id}</option>)}</select></label>}
     {selected&&<BreakfastPlanCard key={day+':'+booking} bookingId={selected.booking_id} day={day} allowance={selected} canEdit endpointPrefix={prefix}/>}
     <p>Return to Operations by switching to the original browser tab.</p>
   </section>;
