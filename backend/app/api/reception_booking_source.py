@@ -14,12 +14,14 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.settings import looks_like_placeholder_secret, settings
 from app.db.database import get_db
-from app.models.entities import Beds24BookingMap, Booking
+from app.models.entities import Beds24BookingMap, Booking, BookingFolio
 from app.services.beds24_service import load_beds24_settings
+from app.services.guest_service import folio_balance_summary
+from app.services.system_settings_service import load_system_settings
 
 from app.api.reception_private import require_private_reception_peer
 
@@ -158,6 +160,34 @@ def _room_labels(mapping, booking, settings, room_units, unit_rooms, room_props)
     return unresolved, None
 
 
+def _accounting_folio_details(booking, raw, currency):
+    """Reuse the local Accounting folio ledger, not the raw Beds24 total.
+
+    Exactly one linked folio with finite real lines is required. Accounting's
+    dashboard selects the latest folio and defaults missing balances to zero;
+    this private projection deliberately refuses ambiguity and missing data.
+    """
+    result = {
+        "accounting_booking_ref": f"BOOK-{booking.id}",
+        "accounting_status": booking.status if booking.status in {"confirmed", "checked_in", "checked_out"} else None,
+        "accounting_folio_balance_php": None,
+    }
+    if currency != "PHP" or raw.get("currency") not in (None, "", "PHP"):
+        return result
+    folios = list(booking.folios or [])
+    if len(folios) != 1 or folios[0].booking_id != booking.id or not folios[0].lines:
+        return result
+    try:
+        if any(line.amount is None or not math.isfinite(float(line.amount)) for line in folios[0].lines):
+            return result
+        balance = folio_balance_summary(folios[0]).get("balance")
+        if not isinstance(balance, bool) and balance is not None and math.isfinite(balance) and abs(balance) <= 1_000_000:
+            result["accounting_folio_balance_php"] = f"{round(balance, 2):.2f}"
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return result
+
+
 @router.get("/booking-mirror-list")
 def booking_mirror_list(
     x_reception_booking_key: str | None = Header(None),
@@ -175,8 +205,14 @@ def booking_mirror_list(
     day = now.astimezone(ZoneInfo("Asia/Manila")).date()
     today = day.isoformat()
     # Both source dates are required: don't infer from stale/fallback local booking dates.
+    # Folio projection is a separately approved default-off enhancement.
+    include_folio_details = os.getenv("ACCOUNTING_RECEPTION_FOLIO_DETAILS_ENABLED") == "true"
+    currency = load_system_settings(db).get("general", {}).get("currency") if include_folio_details else None
+    query = db.query(Beds24BookingMap, Booking)
+    if include_folio_details:
+        query = query.options(selectinload(Booking.folios).selectinload(BookingFolio.lines))
     records = (
-        db.query(Beds24BookingMap, Booking)
+        query
         .join(Booking, and_(Booking.id == Beds24BookingMap.local_booking_id,
                             Booking.external_source == "beds24",
                             Booking.external_booking_id == Beds24BookingMap.beds24_booking_id))
@@ -244,10 +280,13 @@ def booking_mirror_list(
                     balance = f"{number:.2f}"
             except (TypeError, ValueError, OverflowError):
                 pass
-        rows.append({"guest_name": guest, "room_name": room_name,
+        row = {"guest_name": guest, "room_name": room_name,
                      "unit_name": unit_name, "arrival": check_in.isoformat(),
                      "departure": check_out.isoformat(), "guest_count": count,
                      "schedule": "arrival" if check_in == day else "checkout" if check_out == day else "overnight",
-                     "mirrored_at": timestamp, "mirrored_balance_php": balance})
+                     "mirrored_at": timestamp, "mirrored_balance_php": balance}
+        if include_folio_details:
+            row.update(_accounting_folio_details(booking, raw, currency))
+        rows.append(row)
     return _reply(200, {"coverage": "partial_booking_mirror", "complete_manifest_verified": False,
                        "property_id": property_id, "business_date": today, "retrieved_at": now.isoformat(), "rows": rows})
