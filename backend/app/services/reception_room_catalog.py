@@ -26,6 +26,10 @@ class CatalogUnavailable(ValueError):
     """Sanitized unavailable result; never disclose provider responses."""
 
 
+class CatalogTransient(CatalogUnavailable):
+    """Transport/provider unavailable; existing evidence keeps original expiry."""
+
+
 def enabled():
     return os.getenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED") == "true"
 
@@ -71,6 +75,32 @@ def _deps(row):
                 raise CatalogUnavailable("Ambiguous dependency")
             dep.append(source)
     return frozenset(dep), combination["type"]
+
+
+def _catalog_fingerprint(prop, by_room, deps):
+    # Names/notes and guest/payment information never enter the digest. Freeze
+    # quantity, exact unit IDs, allocation and reviewed dependency semantics
+    # for every observed product (including held products).
+    canonical = []
+    for rid, row in sorted(by_room.items()):
+        units = row.get("units")
+        unit_ids = sorted((_id(u.get("id")) or "") if isinstance(u, dict) else ""
+                          for u in units) if isinstance(units, list) else None
+        dep = deps.get(rid)
+        if dep is None:
+            # Unknown dependency data may not be unattended-approved. The
+            # manual projection remains able to hold unsupported products.
+            return None
+        canonical.append({
+            "room_id": rid, "qty": row.get("qty"), "unit_ids": unit_ids,
+            "unit_allocation": row.get("unitAllocation"),
+            "dependent_rooms": sorted(dep[0]), "dependency_logic": dep[1],
+        })
+    try:
+        return hashlib.sha256(json.dumps({"property_id": prop, "products": canonical},
+                                        sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def project_catalog(payload, prop, config, active_room_ids, *, virtual_rooms=(), dependency_physical_rooms=(), now=None):
@@ -166,14 +196,16 @@ def project_catalog(payload, prop, config, active_room_ids, *, virtual_rooms=(),
     if not evidence:
         raise CatalogUnavailable("No explicit singleton mappings certified")
     return {"version": 1, "property_id": prop, "verified_at": now.isoformat(),
-            "map_fingerprint": _fingerprint(config, prop), "rooms": evidence}
+            "map_fingerprint": _fingerprint(config, prop), "rooms": evidence,
+            "catalog_fingerprint": _catalog_fingerprint(prop, by_room, deps)}
 
 
 def _parse_cache(value, prop, config, now):
     try:
         data = json.loads(value or "{}")
         if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1 or
-                data.get("property_id") != prop or data.get("map_fingerprint") != _fingerprint(config, prop)):
+                data.get("property_id") != prop or data.get("map_fingerprint") != _fingerprint(config, prop) or
+                data.get("invalidated_at") is not None):
             return {}
         stamp = datetime.fromisoformat(data["verified_at"])
         if stamp.tzinfo is None or not timedelta() <= now - stamp < TTL:
@@ -210,11 +242,19 @@ def _previous_virtual_holds(value, prop, now):
         if (stamp.tzinfo is None or stamp > now or not isinstance(rooms, dict) or
                 not 0 < len(rooms) <= MAX_PRODUCTS):
             return set()
+        # A confirmed drift marker also suppresses all formerly certified
+        # physical-unit claims until an explicit protected re-verification.
+        # Never use an invalidated cache for positive mapping.
+        hold_all = False
+        if data.get("invalidated_at") is not None:
+            invalidated = datetime.fromisoformat(data["invalidated_at"])
+            hold_all = invalidated.tzinfo is not None and invalidated <= now
         return {rid for rid, entry in rooms.items()
                 if _id(rid) and isinstance(entry, dict) and
                 set(entry) == {"unit_id", "local_room_id", "kind"} and
                 _id(entry["unit_id"]) and type(entry["local_room_id"]) is int and
-                entry["kind"] == "virtual"}
+                entry["kind"] in {"physical", "virtual"} and
+                (hold_all or entry["kind"] == "virtual")}
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return set()
 
@@ -230,9 +270,8 @@ def cached_room_catalog(db, prop, config, now, *, include_virtual_holds=False):
     return catalog
 
 
-def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_rooms=(),
-            apply=False, expected_physical=None, expected_virtual=None):
-    """Protected operator invocation. Default is a read-only dry run."""
+def read_proof(db, *, expected_property, virtual_rooms=(), dependency_physical_rooms=()):
+    """One bounded, property-scoped GET; no writes or token refresh."""
     prop = os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID", "").strip()
     if (os.getenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED") != "true" or
             not _id(prop) or expected_property != prop):
@@ -241,12 +280,12 @@ def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_room
     token = config.get("access_token")
     if (not config.get("enabled") or str(config.get("api_base_url", "")).rstrip("/") != API or
             not isinstance(token, str) or len(token) < 16 or not re.fullmatch(r"[!-~]+", token)):
-        raise CatalogUnavailable("Existing authorized Accounting provider access unavailable")
+        raise CatalogTransient("Existing authorized Accounting provider access unavailable")
     deadline = time.monotonic() + MAX_SECONDS
     try:
         payload = _get("/properties", token, [("id", prop), ("includeAllRooms", "true")], deadline)
     except ScheduleUnavailable:
-        raise CatalogUnavailable("Provider property catalog unavailable") from None
+        raise CatalogTransient("Provider property catalog unavailable") from None
     active = {row.id for row in db.query(Room.id).filter(Room.is_active.is_(True)).all()}
     proof = project_catalog(payload, prop, config, active, virtual_rooms=virtual_rooms,
                             dependency_physical_rooms=dependency_physical_rooms)
@@ -255,6 +294,14 @@ def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_room
     db.expire_all()
     if _fingerprint(load_beds24_settings(db), prop) != proof["map_fingerprint"]:
         raise CatalogUnavailable("Mapping settings changed during verification")
+    return proof
+
+
+def capture(db, *, expected_property, virtual_rooms=(), dependency_physical_rooms=(),
+            apply=False, expected_physical=None, expected_virtual=None):
+    """Protected operator invocation. Default is a read-only dry run."""
+    proof = read_proof(db, expected_property=expected_property, virtual_rooms=virtual_rooms,
+                       dependency_physical_rooms=dependency_physical_rooms)
     physical = sum(e["kind"] == "physical" for e in proof["rooms"].values())
     virtual = sum(e["kind"] == "virtual" for e in proof["rooms"].values())
     if apply and (expected_physical != physical or expected_virtual != virtual):

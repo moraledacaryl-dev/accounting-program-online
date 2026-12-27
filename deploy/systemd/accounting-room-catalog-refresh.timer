@@ -1,0 +1,10 @@
+[Unit]
+Description=Check due time of approved Reception room catalog proof
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=2h
+Unit=accounting-room-catalog-refresh.service
+
+[Install]
+WantedBy=timers.target
