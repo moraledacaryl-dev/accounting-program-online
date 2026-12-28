@@ -156,3 +156,39 @@ test('late ledger responses cannot replace the newly selected account', async ({
   await expect(page.getByText('Current selected-account row',{exact:true})).toBeVisible();
   await expect(page.getByText('Old selected-account row',{exact:true})).toHaveCount(0);
 });
+
+test('the owner can retire the unused Main Safe, retain historical access and restore it', async ({page}) => {
+  let active = true;
+  const changed=[];
+  const safe={id:9001,name:'Main Safe',code:'SAFE-MAIN',current_balance:0,opening_balance:0,account_type:'safe',requires_physical_count:true,reconciliation_mode:'daily'};
+  const drawer={id:9002,name:'Reception Drawer',code:'DEMO-DRAWER',is_active:true,current_balance:0,account_type:'cash_drawer'};
+  await page.route('**/api/**', async route=>{
+    const request=route.request();
+    const url=new URL(request.url());
+    const path=url.pathname.replace(/\/$/,'');
+    if(path==='/api/auth/me')return route.fulfill({json:{id:1,role:'owner',permissions:['*'],username:'owner-fixture'}});
+    if(path==='/api/financial-accounts/9001' && request.method()==='PUT'){
+      changed.push(request.postDataJSON()); active=changed.at(-1).is_active;
+      return route.fulfill({json:{...safe,is_active:active}});
+    }
+    if(path==='/api/financial-accounts')return route.fulfill({json:[{...safe,is_active:active},drawer].filter(a=>url.searchParams.get('only_active')!=='true'||a.is_active)});
+    if(path==='/api/cashflow/summary')return route.fulfill({json:{summary_cards:{},accounts_requiring_reconciliation:[]}});
+    if(path==='/api/cashflow/ledger')return route.fulfill({json:{rows:[],transaction_count:0}});
+    return route.fulfill({json:[]});
+  });
+  page.on('dialog',dialog=>dialog.accept());
+  await page.goto('/cashflow?tab=settings');
+  await page.getByRole('button',{name:'Retire Main Safe'}).click();
+  await expect(page.getByRole('button',{name:'Restore Main Safe'})).toBeVisible();
+  expect(changed).toEqual([{is_active:false}]);
+  await page.getByRole('button',{name:'Cash Ledger',exact:true}).click();
+  await expect(page.getByRole('combobox',{name:'Account',exact:true}).getByRole('option',{name:/Main Safe.*Inactive/})).toHaveCount(1);
+  await page.getByRole('button',{name:'Money In',exact:true}).click();
+  const entry=page.locator('.workspace-drawer').getByRole('combobox',{name:/^Financial Account\b/});
+  await expect(entry.getByRole('option',{name:/Main Safe/})).toHaveCount(0);
+  await page.locator('.workspace-drawer').getByRole('button',{name:'Close',exact:true}).click();
+  await page.getByRole('button',{name:'Cash Settings',exact:true}).click();
+  await page.getByRole('button',{name:'Restore Main Safe'}).click();
+  await expect(page.getByRole('button',{name:'Retire Main Safe'})).toBeVisible();
+  expect(changed).toEqual([{is_active:false},{is_active:true}]);
+});
