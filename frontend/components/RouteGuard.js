@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useAppShell } from './app-shell/AppShellContext';
 
 import { pathHasAccess } from '../lib/routeAccess';
+import { passwordChangePath, receptionReturnPath } from '../lib/authReturn';
 
 function defaultRouteForUser(can) {
   const preferred = [
@@ -29,11 +30,15 @@ export default function RouteGuard({ children }) {
   useEffect(() => {
     if (!loaded) return;
     if (user?.must_change_password) {
-      if (pathname !== '/change-password') window.location.replace('/change-password');
+      if (pathname !== '/change-password') {
+        const target = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        window.location.replace(passwordChangePath(pathname === '/login' ? new URLSearchParams(window.location.search).get('next') : target));
+      }
       return;
     }
     if (pathname === '/change-password' && user) {
-      window.location.replace(defaultRouteForUser(can));
+      const target = receptionReturnPath(new URLSearchParams(window.location.search).get('next'));
+      window.location.replace(target || defaultRouteForUser(can));
       return;
     }
     if (pathname === '/login') return;
