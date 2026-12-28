@@ -55,6 +55,11 @@ def edit_account(
     db: Session = Depends(get_db),
     user=Depends(require_permissions('cashflow.transfers')),
 ):
+    # Setup identities have no verified opening; the generic edit endpoint
+    # cannot turn a draft into a live cash or receiving account.
+    from app.services.account_setup import is_setup_draft
+    if is_setup_draft(db, account_id):
+        raise HTTPException(status_code=409, detail='Identity draft: opening not established. Reviewed activation is required.')
     if payload.is_active is not None and getattr(user, 'role', None) != 'owner':
         account = db.get(FinancialAccount, int(account_id))
         if account is not None and account.code == 'SAFE-MAIN':

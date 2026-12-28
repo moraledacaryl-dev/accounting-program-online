@@ -20,7 +20,7 @@ depends_on = None
 
 
 def upgrade():
-    Base.metadata.create_all(bind=op.get_bind(), tables=[table for table in Base.metadata.sorted_tables if table.name not in {"breakfast_allowances", "breakfast_reservations", "breakfast_guest_slots", "breakfast_plan_slots", "reception_payment_observations", "reception_payment_decisions", "cash_custody_observations"}])
+    Base.metadata.create_all(bind=op.get_bind(), tables=[table for table in Base.metadata.sorted_tables if table.name not in {"breakfast_allowances", "breakfast_reservations", "breakfast_guest_slots", "breakfast_plan_slots", "reception_payment_observations", "reception_payment_decisions", "cash_custody_observations", "pool_first_entry_evidence", "pool_cash_close_evidence", "pool_online_first_entry_evidence", "pool_online_canonical_links", "pool_complete_day_evidence"}])
 
 
 def downgrade():

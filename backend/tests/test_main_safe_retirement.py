@@ -17,6 +17,7 @@ from app.models.entities import (
     EventPayment, FinancialAccount, IntegrationReviewItem, MoneyTransaction, User,
 )
 from app.models.reception_payment import ReceptionPaymentObservation, ReceptionPaymentDecision
+from app.models.cash_custody import CashCustodyObservation
 from app.schemas.cashflow import AccountTransferCreate, CashReconciliationCreate, CashflowTemplateCreate, MoneyTransactionCreate
 from app.services.cashflow_service import (
     cashflow_summary, create_cash_reconciliation, create_money_transaction, create_template,
@@ -38,7 +39,8 @@ def ctx(monkeypatch):
         actor = SimpleNamespace(id=999, username='fictional-owner', role='owner', permissions=set())
         for key in ('ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID', 'ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE',
                     'ACCOUNTING_DAILY_CASH_ENTRY_SCOPE_JSON', 'ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON',
-                    'ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON'):
+                    'ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON', 'ACCOUNTING_CASH_CUSTODY_SCOPE_JSON',
+                    'ACCOUNTING_CASH_CUSTODY_ENABLED'):
             monkeypatch.delenv(key, raising=False)
         app = FastAPI()
         app.include_router(financial_accounts.router, prefix='/financial-accounts')
@@ -177,3 +179,50 @@ def test_retirement_holds_online_evidence_references_even_when_disabled(ctx,monk
     assert result.status_code==400,result.text
     assert db.get(FinancialAccount,safe_id).is_active is True
     assert db.get(ReceptionPaymentObservation,row.id) is not None
+
+@pytest.mark.parametrize('kind',['id','code','duplicate','malformed','invalid_type'])
+def test_retirement_holds_configured_custody_even_when_capture_disabled(ctx,monkeypatch,kind):
+    db,safe_id,other_id,_,client=ctx
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_ENABLED','false')
+    mapping={'id':safe_id if kind=='id' else other_id,'code':' SAFE-MAIN ' if kind=='code' else 'TEST-DRAWER','type':'safe'}
+    scope={'accounts':{'vault':mapping},'staff':{},'reviewers':{}}
+    if kind=='invalid_type':mapping['type']='bank'
+    raw=json.dumps(scope)
+    if kind=='duplicate':raw='{"accounts":{},"accounts":{"vault":'+json.dumps(mapping)+'},"staff":{},"reviewers":{}}'
+    if kind=='malformed':raw='not json'
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_SCOPE_JSON',raw)
+    result=retire(client,safe_id)
+    assert result.status_code==400,result.text
+    assert 'custody' in result.json()['detail'].lower()
+    assert db.get(FinancialAccount,safe_id).is_active is True
+
+def test_unrelated_valid_custody_scope_does_not_block_unused_safe(ctx,monkeypatch):
+    db,safe_id,other_id,_,client=ctx
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_SCOPE_JSON',json.dumps({'accounts':{'reception_drawer':{'id':other_id,'code':'TEST-DRAWER','type':'cash_drawer'}},'staff':{},'reviewers':{}}))
+    result=retire(client,safe_id)
+    assert result.status_code==200,result.text
+    assert db.get(FinancialAccount,other_id).is_active is True
+
+@pytest.mark.parametrize('state',['open','closed','reviewed','historical_code'])
+def test_retirement_holds_persisted_custody_evidence_even_when_disabled_and_unmapped(ctx,monkeypatch,state):
+    db,safe_id,other_id,_,client=ctx
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_ENABLED','false')
+    db.add_all([User(id=77,username='fictional-custodian',role='staff',hashed_password='fixture',is_active=True),
+        User(id=78,username='fictional-reviewer',role='owner',hashed_password='fixture',is_active=True)])
+    db.flush()
+    data=dict(account_id=other_id if state=='historical_code' else safe_id,account_key='vault',
+        account_code='SAFE-MAIN',active_account_id=safe_id if state=='open' else None,
+        actor_id=77,actor_username='fictional-custodian',staff_id='101',
+        request_key='12345678-1234-1234-1234-123456789012',business_date='2026-12-28',
+        opening_amount=0,opening_note='Fictional physical count',opened_at='2026-12-28T00:00:00+00:00')
+    if state!='open':
+        data.update(closing_amount=0,closing_note='Fictional closing count',closed_at='2026-12-28T03:00:00+00:00',closing_business_date='2026-12-28')
+    if state=='reviewed':
+        data.update(reviewer_id=78,reviewer_username='fictional-reviewer',reviewed_at='2026-12-28T05:00:00+00:00',review_decision='verified',review_reason='Independent evidence checked')
+    row=CashCustodyObservation(**data);db.add(row);db.commit()
+    result=retire(client,safe_id)
+    assert result.status_code==400,result.text
+    assert 'references' in result.json()['detail']
+    assert db.get(FinancialAccount,safe_id).is_active is True
+    assert db.get(CashCustodyObservation,row.id) is not None
+    assert db.query(MoneyTransaction).count()==db.query(AccountTransfer).count()==0

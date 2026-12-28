@@ -83,3 +83,31 @@ def photo(observation_id: int,owner_view: bool=False,db: Session=Depends(get_db)
         'Content-Disposition':f'attachment; filename="receipt-{observation_id}.{suffix}"',
         'X-Content-Type-Options':'nosniff',
     })
+
+# Narrow owner-only online Pool evidence summary. No full day certificate.
+@router.get('/owner/pool-report/{service_date}')
+def pool_report(service_date:date,response:Response,db:Session=Depends(get_db),user=Depends(same_operator)):
+    private(response)
+    return service.pool.owner_report(db,user.id,service_date)
+
+
+@router.get('/owner/{observation_id}/pool-receipt-photo')
+def pool_photo(observation_id:int,db:Session=Depends(get_db),user=Depends(get_current_user)):
+    from sqlalchemy import select
+    from hashlib import sha256
+    from app.models.pool_online_proof import PoolOnlineFirstEntryEvidence
+    service.pool.policy.reviewer_actor(db,service.require_payment_scope(db),user.id)
+    service.pool.require(service.pool.enabled(),'Pool receipt proof unavailable.',404)
+    row=db.execute(select(PoolOnlineFirstEntryEvidence).where(PoolOnlineFirstEntryEvidence.observation_id==observation_id)).scalar_one_or_none()
+    if not row or sha256(row.photo_bytes).hexdigest()!=row.photo_sha256:
+        raise HTTPException(404,'Pool receipt proof unavailable.')
+    suffix='jpg' if row.photo_mime=='image/jpeg' else 'png'
+    return Response(row.photo_bytes,media_type=row.photo_mime,headers={
+        'Cache-Control':'no-store, private','Content-Disposition':f'attachment; filename="pool-admission-{observation_id}.{suffix}"',
+        'X-Content-Type-Options':'nosniff'})
+
+
+@router.post('/owner/{observation_id}/pool-link-canonical')
+def pool_link(observation_id:int,payload:service.pool.LinkInput,response:Response,db:Session=Depends(get_db),user=Depends(same_operator)):
+    private(response)
+    return service.pool.link_posted_pool(db,user.id,observation_id,payload)

@@ -122,6 +122,9 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
     migrate('0021_reception_payment_evidence')
     with sqlite3.connect(path) as c:
         assert 'reported_destination_key' not in {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
+    migrate('0023_cash_custody_observations')
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('pool_first_entry_evidence','pool_cash_close_evidence')").fetchone()[0]==0
     migrate('head')
     with sqlite3.connect(path) as c:
         assert {'reported_destination_key','reported_destination_label','reported_destination_account_id','reported_destination_account_code'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
@@ -129,8 +132,14 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
         assert c.execute('SELECT COUNT(*) FROM reception_payment_observations').fetchone()[0]==0
         assert c.execute('SELECT COUNT(*) FROM reception_payment_decisions').fetchone()[0]==0
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0023_cash_custody_observations'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0027_pool_complete_day_evidence'
         assert c.execute('SELECT COUNT(*) FROM cash_custody_observations').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM pool_first_entry_evidence').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM pool_cash_close_evidence').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM pool_online_first_entry_evidence').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM pool_online_canonical_links').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM pool_complete_day_evidence').fetchone()[0]==0
+        assert {'payment_purpose','pool_adults','pool_children','pool_service_date','pool_window_key'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'))
 
 @pytest.mark.parametrize('legacy_date_kind',['timestamp','unknown'])
