@@ -517,7 +517,9 @@ def owner_detail(db,user_id,observation_id):
     if not row:
         raise HTTPException(404,'Payment evidence not found.')
     result=_serialize(row,owner=True)
-    if row.payment_purpose=='pool':result['pool_evidence_status']=pool.verification(db,row)
+    if row.payment_purpose=='pool':
+        result['pool_evidence_status']=pool.verification(db,row)
+        result['pool_later_link_available']=pool.later_link_enabled() and result['pool_evidence_status']=='received_pending_canonical'
     history=db.execute(select(ReceptionPaymentDecision).where(
         ReceptionPaymentDecision.observation_id==row.id).order_by(ReceptionPaymentDecision.revision)).scalars()
     refs={_normalized_ref(x) for x in (row.online_reference,row.verified_credit_reference) if x}
