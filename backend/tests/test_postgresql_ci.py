@@ -24,14 +24,14 @@ pytestmark = pytest.mark.skipif(engine.dialect.name != 'postgresql', reason='Pos
 def test_postgresql_migration_head_and_auth_security_tables_exist():
     with engine.connect() as connection:
         head = connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-        assert head == '0022_payment_destination_labels'
+        assert head == '0023_cash_custody_observations'
         columns = set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'")).scalars())
         assert {'must_change_password', 'session_version'} <= columns
         tables = set(connection.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'")).scalars())
     with engine.connect() as connection:
         fields=set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='reception_payment_observations'")).scalars())
         assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference','verified_credit_key','reported_destination_key','reported_destination_label','reported_destination_account_id','reported_destination_account_code'} <= fields
-    for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots','reception_payment_observations','reception_payment_decisions'):
+    for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots','reception_payment_observations','reception_payment_decisions','cash_custody_observations'):
         assert table in tables
 
 
@@ -219,3 +219,58 @@ def test_postgresql_reception_payment_retry_and_independent_review_are_concurren
         assert sum(x.status=='received_pending_posting' for x in records)==1
         assert sum(x.verified_credit_key is not None for x in records)==1
         assert db.query(MoneyTransaction).filter_by(reference_no=short_ref).count()==0
+
+def test_postgresql_cash_custody_serializes_open_and_independent_review(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from fastapi import HTTPException
+    import json
+    from app.models.entities import User,ExternalEmployeeReference
+    from app.models.cash_custody import CashCustodyObservation
+    from app.services import cash_custody as svc
+    marker=uuid4().hex[:12]
+    with SessionLocal() as db:
+        account=FinancialAccount(code='BOX-'+marker,name='Fictional box',account_type='cash_drawer',currency='PHP',
+            is_active=True,requires_daily_reconciliation=True,requires_physical_count=True,opening_balance=100,current_balance=100)
+        first=User(username='count-a-'+marker,role='staff',hashed_password='fictional',is_active=True,must_change_password=False)
+        second=User(username='count-b-'+marker,role='staff',hashed_password='fictional',is_active=True,must_change_password=False)
+        owner=User(username='count-owner-'+marker,role='owner',hashed_password='fictional',is_active=True,must_change_password=False)
+        db.add_all([account,first,second,owner]);db.flush()
+        a,b,oid,aid=first.id,second.id,owner.id,account.id
+        mapping={'accounts':{'pool_money':{'id':aid,'code':account.code,'type':account.account_type}},'staff':{},'reviewers':{str(oid):owner.username}}
+        for user in [first,second]:
+            sid=str(200000000+user.id)
+            db.add(ExternalEmployeeReference(external_source=svc.shared.STAFF_SOURCE,source_staff_id=sid,employee_code='CC-'+str(user.id),active=True,department='Reception'))
+            mapping['staff'][str(user.id)]={'username':user.username,'staff_id':sid,'department':'Reception','accounts':['pool_money']}
+        db.commit()
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_ENABLED','true')
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_SCOPE_JSON',json.dumps(mapping))
+    def race(fn1,fn2):
+        barrier=Barrier(2)
+        def worker(action):
+            barrier.wait(timeout=10)
+            with SessionLocal() as db:
+                try:return ('ok',action(db))
+                except HTTPException as exc:return ('error',exc.status_code)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes=[pool.submit(worker,fn1),pool.submit(worker,fn2)]
+            return [f.result(timeout=25) for f in outcomes]
+    def open_box(db,uid):
+        p=svc.Opening(account='pool_money',request_key=uuid4(),business_date=svc.business_today(),amount='100',note='Fictional count')
+        return svc.open_box(db,svc.scope(),db.get(User,uid),p)
+    result=race(lambda db:open_box(db,a),lambda db:open_box(db,b))
+    assert sorted(kind for kind,_ in result)==['error','ok']
+    assert [v for k,v in result if k=='error']==[409]
+    rid=[v['id'] for k,v in result if k=='ok'][0]
+    with SessionLocal() as db:
+        row=db.get(CashCustodyObservation,rid)
+        assert db.query(CashCustodyObservation).filter_by(active_account_id=aid).count()==1
+        svc.close_box(db,svc.scope(),db.get(User,row.actor_id),rid,svc.Actual(business_date=svc.business_today(),amount='250',note='No unresolved issue'))
+    proof=svc.Review(decision='verified',opening='100',closing='250',reason='Fictional actual receipts and cash evidence')
+    out=race(lambda db:svc.review(db,svc.scope(),db.get(User,oid),rid,proof),lambda db:svc.review(db,svc.scope(),db.get(User,oid),rid,proof))
+    assert sorted(kind for kind,_ in out)==['error','ok']
+    assert [v for k,v in out if k=='error']==[409]
+    with SessionLocal() as db:
+        assert db.get(CashCustodyObservation,rid).review_decision=='verified'
+        assert db.get(FinancialAccount,aid).current_balance==100
+        assert db.query(MoneyTransaction).filter_by(financial_account_id=aid).count()==0
