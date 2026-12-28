@@ -108,3 +108,35 @@ def test_default_off_and_source_drift(ctx,monkeypatch):
     db.get(FinancialAccount,21).name='Pool Cafe';db.commit()
     assert client.post(path,headers=ph(1),json=payload).status_code==409
     assert not db.execute(select(PoolFirstEntryEvidence)).scalars().all()
+
+
+def test_pool_transfer_source_is_visible_but_never_admitted_as_receipt_or_closed(ctx,monkeypatch):
+    db,client,state,_=ctx
+    tx,payload,close=fixture_window(ctx,monkeypatch)
+    day=P+'/'+payload['business_date']
+    path=P+'/receipt/'+str(tx.id)
+    assert client.post(path,headers=ph(1),json=payload).status_code==200
+    certified=client.post(P+'/close',headers=ph(1),json=close)
+    assert certified.status_code==200,certified.text
+    assert client.get(day,headers=ph(1)).json()['transfer_review']=={'state':'none','records':[],'truncated':False}
+    transfer=AccountTransfer(transfer_date=payload['business_date'],transfer_at=payload['business_date']+'T09:10',
+        from_account_id=21,to_account_id=22,amount=50,reference_no='FICT-TRANSFER-1',status='posted',
+        posted_at=payload['business_date'],created_by='fictional-owner',approved_by='fictional-owner',is_reversed=False)
+    db.add(transfer);db.commit()
+    transfer_id=transfer.id
+    result=client.get(day,headers=ph(1))
+    assert result.status_code==200,result.text
+    out=result.json()
+    assert out['cash_close'] is None and out['latest_close_id']==certified.json()['id']
+    assert out['transfer_review']=={'state':'held','truncated':False,'records':[{
+        'id':transfer_id,'reference_no':'FICT-TRANSFER-1','from_account_id':21,'to_account_id':22,
+        'movement_time_reported':payload['business_date']+'T09:10','amount_reported':'50.0',
+        'status_reported':'posted','reversed':False,'distinct_ledger_actors':False}]}
+    assert len(out['receipts'])==1 and out['receipts'][0]['receipt_no']=='FICT-REC-1'
+    assert client.post(P+'/close',headers=ph(1),json=close).status_code==409
+    state['id']=11
+    assert client.get(day,headers=ph(11)).status_code==403
+    assert len(db.execute(select(PoolCashCloseEvidence)).scalars().all())==1
+    assert len(db.execute(select(MoneyTransaction)).scalars().all())==1
+    assert len(db.execute(select(AccountTransfer)).scalars().all())==1
+    assert not db.execute(select(CashReconciliation)).scalars().all()
