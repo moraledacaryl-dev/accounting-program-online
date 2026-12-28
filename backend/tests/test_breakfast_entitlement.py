@@ -129,7 +129,8 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
         assert c.execute('SELECT COUNT(*) FROM reception_payment_observations').fetchone()[0]==0
         assert c.execute('SELECT COUNT(*) FROM reception_payment_decisions').fetchone()[0]==0
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0022_payment_destination_labels'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0023_cash_custody_observations'
+        assert c.execute('SELECT COUNT(*) FROM cash_custody_observations').fetchone()[0]==0
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'))
 
 @pytest.mark.parametrize('legacy_date_kind',['timestamp','unknown'])
