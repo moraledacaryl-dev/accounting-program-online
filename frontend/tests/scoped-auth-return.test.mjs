@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {passwordChangePath, receptionReturnPath, safeReturnPath} from '../lib/authReturn.js';
 globalThis.window = {location:{origin:'https://fictional.invalid'}};
 
-for (const path of ['/breakfast-planning', '/reception-transactions']) {
+for (const path of ['/breakfast-planning', '/reception-transactions', '/daily-cash-entry']) {
   test('first sign-in keeps the exact local task ' + path, () => {
     const change = new URL(passwordChangePath(path),window.location.origin);
     assert.equal(change.pathname,'/change-password');
