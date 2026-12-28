@@ -32,6 +32,7 @@ def create_cash_reconciliation_uncommitted(
     account = db.get(FinancialAccount, int(payload.financial_account_id))
     if not account:
         raise ValueError('financial_account_id not found.')
+    payload.validate_denomination_account(account)
 
     recon_date = _safe_date(payload.reconciliation_date)
     ensure_date_unlocked(
