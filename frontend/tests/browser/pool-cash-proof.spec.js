@@ -13,7 +13,8 @@ test('owner reviews actual pool receipt then cash close; other tenders never app
     day=path.split('/').at(-1);
     return route.fulfill({json:{business_date:day,window:[day+':pool',day+'T08:00:00+08:00',day+'T20:00:00+08:00'],receipts:[{id:7,receipt_no:'FICT-7',amount:'450',adults:3,children:0,status:'approved',proof_id:recorded?3:null,proof_valid:recorded}],custody:{id:9,opening:'100',closing:'550',reviewed:true},cash_close:closed?{id:4,revision:1,cash_centavos:45000,adults:3,children:0,receipt_count:1,verified_at:day+'T20:15:00+08:00',complete:false,other_tenders:'Unavailable'}:null,latest_close_id:closed?4:null,hold_reason:'Cash close proof not yet recorded.',payment_reconciliation:'Unavailable'}});
   });
-  await page.goto('/pool-cash-proof');
+  await page.goto('/pool-cash-proof?pool_day=2026-01-03');
+  await expect(page.getByLabel('Business date')).toHaveValue('2026-01-03');
   await expect(page.getByRole('heading',{name:'Pool cash proof'})).toBeVisible();
   await expect(page.getByText('Full pool reconciliation remains unavailable.',{exact:false})).toBeVisible();
   await page.getByRole('button',{name:'Check receipt'}).click();

@@ -1,5 +1,7 @@
 'use client';
 
+import { poolReviewDate } from '../../lib/poolReviewDate';
+
 import { useEffect, useRef, useState } from 'react';
 import { request, me } from '../../lib/api';
 import { useAppShell } from '../../components/app-shell/AppShellContext';
@@ -9,7 +11,7 @@ const dayNow=()=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{ti
 const php=cents=>new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(cents/100);
 const timeLabel=value=>value?new Date(value).toLocaleString('en-PH',{timeZone:'Asia/Manila'}):'—';
 function Work({user}) {
-  const [day,setDay]=useState(dayNow),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [day,setDay]=useState(()=>poolReviewDate() || dayNow()),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [chosen,setChosen]=useState(null),[receipt,setReceipt]=useState(''),[amount,setAmount]=useState(''),[adults,setAdults]=useState(''),[childrenCount,setChildrenCount]=useState(''),[entered,setEntered]=useState(''),[note,setNote]=useState(''),[photo,setPhoto]=useState(null);
   const [closeCount,setCloseCount]=useState(''),[closeCash,setCloseCash]=useState(''),[closeNote,setCloseNote]=useState('');
   const seq=useRef(0),entryKey=useRef(null),closeKey=useRef(null),working=useRef(false);

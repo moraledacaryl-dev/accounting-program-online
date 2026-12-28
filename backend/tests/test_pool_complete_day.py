@@ -3,6 +3,7 @@ from decimal import Decimal
 import base64,json
 from fastapi.testclient import TestClient
 
+from test_daily_cash_entry import PATH, entry, h
 from test_pool_cash_certification import ctx,fixture_window,ph,P as CASH
 from app.api.deps import get_current_user
 from app.db.database import get_db
@@ -16,12 +17,10 @@ C='/api/pool-complete-day/owner'
 def rh(id):return {'X-Pool-Register-Operator':str(id)}
 def eh(id):return {'X-Payment-Operator':str(id)}
 
-def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeypatch):
+def open_day(ctx,monkeypatch):
     db,c,state,_=ctx
     tx,payload,closing=fixture_window(ctx,monkeypatch)
     day=payload['business_date']
-    assert c.post(CASH+'/receipt/'+str(tx.id),headers=ph(1),json=payload).status_code==200
-    cash_close=c.post(CASH+'/close',headers=ph(1),json=closing);assert cash_close.status_code==200,cash_close.text
     db.add(FinancialAccount(id=99,code='FICT-RECEPTION',name='Fictional Reception Drawer',account_type='cash_drawer',currency='PHP',
        is_active=True,requires_daily_reconciliation=True,requires_physical_count=True))
     for ident,code,kind in [(501,'FICT-OWN-GC','gcash'),(502,'FICT-DAD-GC','gcash'),(503,'FICT-BPI','bank'),(504,'FICT-METRO','bank'),(505,'FICT-PNB','bank')]:
@@ -45,16 +44,76 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
     monkeypatch.setattr(complete,'scan_quarantined_file',lambda _p:None)
     # Cash fixture clock is deliberately after the reviewed operating window.
     monkeypatch.setattr(complete,'now',complete.cash.now)
+    state['id']=11
+    p={'request_key':'eeeeeeee-0000-4000-8000-000000000001','payment_date':day,'method':'gcash','amount':'250.25',
+       'issuer_receipt_no':'FICT-ONLINE-RECEIPT','online_reference':'FICT-GCASH-CLOSE-1','reported_destination_key':'owner_gcash',
+       'payment_purpose':'pool','pool_adults':1,'pool_children':1,'pool_service_date':day}
+    return tx,payload,closing,p
+
+
+def intraday_client(ctx, monkeypatch, day):
+    db, _, _, _ = ctx
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    key = 'Fict-ParentKey-h2z8qC6E1xP4Nv9L3f'
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_PAYMENTS_KEY', key)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_PAYMENTS_ENABLED', 'true')
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_PROPERTY_ID', '253718')
+    scope = complete.complete_scope(db, db.get(complete.User, 1), date.fromisoformat(day))[3]
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_MAPPING_REVISION', complete.configuration_revision(scope))
+    private = TestClient(app, client=('127.0.0.1', 12345))
+    return lambda: private.get('/api/integrations/reception/parent-pool-payments',
+                               headers={'X-Parent-Pool-Payments-Key': key})
+
+
+def test_intraday_reports_are_optional_distinct_and_reviewed(ctx, monkeypatch):
+    db, c, state, _ = ctx
+    tx, payload, closing, p = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    read = intraday_client(ctx, monkeypatch, day)
+    assert read().status_code == 503
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED', 'true')
+    first = read().json()
+    assert first['coverage'] == 'reported_pool_receipts'
+    cash = dict(receipt_count=1, centavos=45000, adults=3, children=0)
+    assert first['cash'] == dict(submitted=cash, verified=None)
+    assert first['gcash'] == dict(submitted=None, verified=None)
+    for _ in range(2):
+        assert c.post(E+'/submit', headers=eh(11), json=p).status_code == 200
+    report = read()
+    assert report.json()['gcash'] == dict(submitted=dict(receipt_count=1, centavos=25025, adults=1, children=1), verified=None)
+    assert 'FICT' not in report.text and 'owner' not in report.text and 'account' not in report.text
+    assert report.headers['cache-control'] == 'private, no-store'
+    extra = c.post(PATH+'/submit', headers=h(11), json=entry(receipt_no='FICT-REC-2'))
+    assert extra.status_code == 200, extra.text
+    assert read().json()['cash']['submitted']['centavos'] == 90000
+    state['id'] = 1
+    rejected = c.post(PATH+'/owner/'+str(extra.json()['id'])+'/review', headers=h(1),
+                      json={'decision':'reject', 'reason':'Fictional void before posting'})
+    assert rejected.status_code == 200, rejected.text
+    assert c.post(CASH+'/receipt/'+str(tx.id), headers=ph(1), json=payload).status_code == 200
+    assert read().json()['cash'] == dict(submitted=cash, verified=cash)
+    assert db.query(PoolCompleteDayEvidence).count() == 0
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_MAPPING_REVISION', 'a'*64)
+    assert read().status_code == 503
+
+
+def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeypatch):
+    db,c,state,_=ctx
+    tx,payload,closing,p=open_day(ctx,monkeypatch)
+    day=payload['business_date']
+    state['id']=1
+    assert c.post(CASH+'/receipt/'+str(tx.id),headers=ph(1),json=payload).status_code==200
+    cash_close=c.post(CASH+'/close',headers=ph(1),json=closing);assert cash_close.status_code==200,cash_close.text
     online_tx=MoneyTransaction(direction='in',financial_account_id=501,amount=250.25,module='other_income',
          category='Fictional Pool Online',subcategory='Admissions',level3_item='Pool Online',transaction_date=day,
          payment_method='gcash',reference_no='FICT-GCASH-CLOSE-1',status='posted',posted_at=day)
     db.add(online_tx);db.commit()
     state['id']=11
-    p={'request_key':'eeeeeeee-0000-4000-8000-000000000001','payment_date':day,'method':'gcash','amount':'250.25',
-       'issuer_receipt_no':'FICT-ONLINE-RECEIPT','online_reference':'FICT-GCASH-CLOSE-1','reported_destination_key':'owner_gcash',
-       'payment_purpose':'pool','pool_adults':1,'pool_children':1,'pool_service_date':day}
     submitted=c.post(E+'/submit',headers=eh(11),json=p);assert submitted.status_code==200,submitted.text
     assert c.get(C+'/'+day,headers=rh(11)).status_code==403
+    read = intraday_client(ctx, monkeypatch, day)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED','true')
+    assert read().status_code == 503  # Candidate duplicate, awaiting independent linkage.
     state['id']=1
     review={'expected_revision':1,'action':'link_existing','reason':'Independent fictional exact credit and admission checked',
        'credit_date':day,'credit_amount':'250.25','credit_reference':'FICT-GCASH-CLOSE-1','receiving_account_id':501,
@@ -62,6 +121,9 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
        'pool_original_receipt_no':'FICT-ONLINE-RECEIPT','pool_first_entry_at':payload['first_entry_at'],
        'pool_receipt_photo_mime':'image/png','pool_receipt_photo_base64':base64.b64encode(b'\x89PNG\r\n\x1a\nfictional-online-close-receipt').decode()}
     reviewed=c.post(E+'/owner/'+str(submitted.json()['id'])+'/review',headers=eh(1),json=review);assert reviewed.status_code==200,reviewed.text
+    assert read().json()['gcash']['verified'] == dict(receipt_count=1, centavos=25025, adults=1, children=1)
+    monkeypatch.delenv('ACCOUNTING_PARENT_POOL_PAYMENTS_ENABLED')
+    monkeypatch.delenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED')
     status=c.get(C+'/'+day,headers=rh(1));assert status.status_code==200,status.text
     assert status.json()['complete'] is False and len(status.json()['candidate']['members'])==2,status.text
     monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
@@ -123,7 +185,97 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
         assert private.get(parent_path, headers={'X-Parent-Pool-Payments-Key': receipt_key}).status_code == 503
         # Reciprocal: the aggregate credential must also disable the receipt-level path.
         assert private.get(path, headers=headers).status_code == 503
+    read = intraday_client(ctx, monkeypatch, day)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED','true')
+    assert read().json() == result.json()
+    assert obj['mapping_revision'] == complete.verified(db, date.fromisoformat(day))['mapping_revision']
+    monkeypatch.setenv('ACCOUNTING_POOL_RECEIPTS_STABLE_MAPPING_ENABLED', 'true')
+    stable = private.get(path,headers=headers).json()
+    assert stable['mapping_revision'] == complete.configuration_revision(complete.verified(db, date.fromisoformat(day))['scope'])
+    assert stable['mapping_revision'] != obj['mapping_revision']
+    assert stable['receipts'] == obj['receipts'] and stable['window_key'] == obj['window_key']
     online_tx.is_reversed=True;db.commit()
     assert private.get(parent_path, headers=parent_headers).status_code == 503
     assert private.get(path,headers=headers).status_code==503
     assert c.get(C+'/'+day,headers=rh(1)).json()['complete'] is False
+
+
+def test_configuration_pin_keeps_exact_window_and_mappings_across_days(ctx, monkeypatch):
+    db, _, _, _ = ctx
+    _, payload, _, _ = open_day(ctx, monkeypatch)
+    today = date.fromisoformat(payload['business_date'])
+    owner = db.get(complete.User, 1)
+    def scope(day):
+        return complete.complete_scope(db, owner, day)[3]
+    earlier = date.fromordinal(today.toordinal() - 1)
+    pin = complete.configuration_revision(scope(today))
+    assert complete.digest(scope(earlier)) != complete.digest(scope(today))
+    assert complete.configuration_revision(scope(earlier)) == pin
+    other = scope(today)
+    other['cash']['account_id'] += 1
+    assert complete.configuration_revision(other) != pin
+    other = scope(today)
+    other['cash']['window'][1] = today.isoformat() + 'T00:01:00+08:00'
+    assert complete.configuration_revision(other) != pin
+    other = scope(today)
+    other['friendly_destinations'][0]['id'] += 1
+    assert complete.configuration_revision(other) != pin
+
+
+def test_intraday_adjustments_and_stale_credit_hold(ctx, monkeypatch):
+    db, c, _, _ = ctx
+    tx, payload, _, p = open_day(ctx, monkeypatch)
+    read = intraday_client(ctx, monkeypatch, payload['business_date'])
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED', 'true')
+    assert c.post(E+'/submit', headers=eh(11), json=p).status_code == 200
+    assert read().status_code == 200
+    row = db.query(complete.Observation).one()
+    row.pool_mapping_revision = 'stale'
+    db.commit()
+    assert read().status_code == 503
+    row.pool_mapping_revision = 'fixture-v1'
+    db.commit()
+    assert read().status_code == 200
+    refund = MoneyTransaction(direction='out',financial_account_id=501,amount=250.25,module='other_income',
+        category='Fictional Pool Online',subcategory='Admissions',level3_item='Pool Online',
+        transaction_date=payload['business_date'],payment_method='gcash',reference_no='FICT-REFUND',
+        status='posted',posted_at=payload['business_date'])
+    db.add(refund)
+    db.commit()
+    assert read().status_code == 503
+
+
+def test_credit_remains_pending_until_independent_canonical_link(ctx, monkeypatch):
+    db, c, state, _ = ctx
+    _, payload, _, payment_report = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    read = intraday_client(ctx, monkeypatch, day)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED', 'true')
+    monkeypatch.setenv('ACCOUNTING_POOL_ONLINE_LATER_LINK_ENABLED', 'true')
+    submitted = c.post(E+'/submit', headers=eh(11), json=payment_report)
+    path = E+'/owner/'+str(submitted.json()['id'])
+    state['id'] = 1
+    proof = dict(expected_revision=1, action='confirm_online_credit',
+                 reason='Independent fictional receipt and credit verified',
+                 credit_date=day, credit_amount='250.25', credit_reference='FICT-GCASH-CLOSE-1',
+                 receiving_account_id=501, pool_verified_adults=1, pool_verified_children=1,
+                 pool_original_receipt_no='FICT-ONLINE-RECEIPT', pool_first_entry_at=payload['first_entry_at'],
+                 pool_receipt_photo_mime='image/png',
+                 pool_receipt_photo_base64=base64.b64encode(b'\x89PNG\r\n\x1a\nfictional-later').decode())
+    confirmed = c.post(path+'/review', headers=eh(1), json=proof)
+    assert confirmed.status_code == 200, confirmed.text
+    expected = dict(receipt_count=1, centavos=25025, adults=1, children=1)
+    assert read().json()['gcash'] == dict(submitted=expected, verified=None)
+    tx = MoneyTransaction(direction='in', financial_account_id=501, amount=250.25, module='other_income',
+                          category='Fictional Pool Online', subcategory='Admissions', level3_item='Pool Online',
+                          transaction_date=day, payment_method='gcash', reference_no='FICT-GCASH-CLOSE-1',
+                          status='posted', posted_at=day)
+    db.add(tx)
+    db.commit()
+    assert read().json()['gcash'] == dict(submitted=expected, verified=None)
+    link = dict(request_key='dddddddd-0000-4000-8000-000000000001', expected_revision=2,
+                existing_transaction_id=tx.id, reason='Exact fictional credit and purpose verified')
+    for _ in range(2):
+        assert c.post(path+'/pool-link-canonical', headers=eh(1), json=link).status_code == 200
+        assert read().json()['gcash'] == dict(submitted=expected, verified=expected)
+    assert db.query(MoneyTransaction).count() == 2

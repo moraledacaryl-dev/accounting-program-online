@@ -74,20 +74,27 @@ def complete_scope(db,user,day,lock=False):
     require(online.enabled(),'Pool online receipt purpose is unavailable.')
     policy.reviewer_actor(db,payment.require_payment_scope(db),user.id)
     ctx=cash.scope(db,user,day)
-    dest=payment._destinations(db)
-    aliases=payment._reported_destinations(db,dest)
-    require(len(aliases)==5 and {x['id'] for x in aliases.values()}==set(dest),
-            'Every verified online receiving account must belong to the complete reviewed source scope.')
-    taxonomy=online.taxonomy(db)
+    result=source_binding(db,day,p,ctx)
     if lock:
+        dest=result[1]
         # Mirror existing accounting sorted-account locks; avoid account/row
         # inversions. Export additionally reads a consistent DB snapshot.
         ids=sorted({ctx[1].id,*dest})
         locked=db.execute(select(FinancialAccount.id).where(FinancialAccount.id.in_(ids)).order_by(FinancialAccount.id).with_for_update()).scalars().all()
         require(locked==ids)
         check=cash.scope(db,user,day)
-        require(check[5]==ctx[5] and payment._destinations(db)==dest and online.taxonomy(db)==taxonomy)
-        ctx=check
+        locked_result=source_binding(db,day,p,check)
+        require(locked_result[3]==result[3])
+        return locked_result
+    return result
+
+
+def source_binding(db,day,p,ctx):
+    dest=payment._destinations(db)
+    aliases=payment._reported_destinations(db,dest)
+    require(len(aliases)==5 and {x['id'] for x in aliases.values()}==set(dest),
+            'Every verified online receiving account must belong to the complete reviewed source scope.')
+    taxonomy=online.taxonomy(db)
     w=ctx[3]
     require(online.window(day)=={'pool_service_date':day,'pool_window_key':w[0],'pool_window_start':w[1].isoformat(),
                                 'pool_window_end':w[2].isoformat(),'pool_mapping_revision':ctx[5]['mapping_revision']},
@@ -95,6 +102,13 @@ def complete_scope(db,user,day,lock=False):
     scope={'policy':p,'cash':ctx[5],'online_taxonomy':taxonomy,'online_destinations':list(dest.values()),
            'friendly_destinations':[aliases[k] for k in sorted(aliases)]}
     return ctx,dest,taxonomy,scope
+
+
+def configuration_revision(scope):
+    """Pin the reviewed mappings and Manila wall-clock window across business dates."""
+    key, start, end = scope['cash']['window']
+    window = [key.split(':', 1)[1], start.split('T', 1)[1], end.split('T', 1)[1]]
+    return digest({**scope, 'cash': {**scope['cash'], 'window': window}})
 
 
 def other_evidence(db,row,dest,pool_mappings):
@@ -284,5 +298,8 @@ def receipt_projection(db,day):
         result.append({'receipt_id':rid,'lines':lines,'gross_centavos':cents,'discount_centavos':0,
                        'cash_received':cents if is_cash else 0,'online_received':0 if is_cash else cents,
                        'cash_refunded':0,'online_refunded':0,'status':'settled'})
+    mapping = source['mapping_revision']
+    if os.getenv('ACCOUNTING_POOL_RECEIPTS_STABLE_MAPPING_ENABLED') == 'true':
+        mapping = configuration_revision(source['scope'])
     return {'source':'accounting_admission_receipts','window_key':source['window_key'],'starts_at':source['starts_at'],'ends_at':source['ends_at'],
-            'fetched_at':now().isoformat(),'mapping_revision':source['mapping_revision'],'complete':True,'receipts':result}
+            'fetched_at':now().isoformat(),'mapping_revision':mapping,'complete':True,'receipts':result}

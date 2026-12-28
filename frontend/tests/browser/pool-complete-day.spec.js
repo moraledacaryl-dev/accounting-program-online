@@ -12,7 +12,12 @@ test('owner complete Pool register requires exact selection, independent totals 
       candidate:{members:[{transaction_id:11,receipt_no:'FICT-CASH',method:'cash',adults:3,children:0,centavos:45000},
         {transaction_id:12,receipt_no:'FICT-GCASH',method:'gcash',adults:1,children:1,centavos:25025}]}}});
   });
-  await page.setViewportSize({width:1024,height:768});await page.goto('/pool-day-close');
+  await page.setViewportSize({width:1024,height:768});await page.goto('/pool-day-close?pool_day=2026-01-03');
+  await expect(page.getByLabel('Business date')).toHaveValue('2026-01-03');
+  const links = page.getByRole('navigation',{name:'Resolve Pool receipts'});
+  await expect(links.getByText('Pool cash proof')).toHaveAttribute('href','/pool-cash-proof?pool_day=2026-01-03');
+  await expect(links.getByText('Review online receipts')).toHaveAttribute('href','/reception-payments?pool_day=2026-01-03');
+  await expect(links.getByText('Review cash entries')).toHaveAttribute('href','/daily-cash-entry');
   await expect(page.getByRole('heading',{name:'Complete Pool register'})).toBeVisible();
   await expect(page.getByLabel('Cash Receipts',{exact:true})).toHaveValue('');
   await expect(page.getByRole('button',{name:'Record complete register proof'})).toBeDisabled();

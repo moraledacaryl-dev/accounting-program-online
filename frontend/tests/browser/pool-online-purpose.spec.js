@@ -33,7 +33,9 @@ test('Reception reports Pool purpose with counts; owner checks independent pool 
   await form.getByRole('button',{name:'Save for review'}).click();
   await expect(page.getByText('Saved for owner review. Not yet confirmed.')).toBeVisible();
   expect(writes[0]).toMatchObject({payment_purpose:'pool',pool_adults:3,pool_children:0,pool_service_date:day,amount:'450',method:'gcash'});
-  role='owner';id=12;await page.reload();
+  role='owner';id=12;await page.goto('/reception-payments?pool_day='+day);
+  await expect(page.getByLabel('From date')).toHaveValue(day);
+  await expect(page.getByLabel('To date')).toHaveValue(day);
   await page.getByRole('button',{name:'Review',exact:true}).click();
   const owner=page.getByRole('dialog',{name:'Payment confirmation'});
   await expect(owner.getByLabel('Verified paid adults')).toHaveValue('');
