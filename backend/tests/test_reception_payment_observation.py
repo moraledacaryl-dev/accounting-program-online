@@ -316,3 +316,55 @@ def test_independent_named_drawer_and_evidence_routes(context, monkeypatch):
         assert client.get(evidence_path + "/owner").json() == []
     assert before == (db.query(MoneyTransaction).count(), db.query(Record).count(), db.query(JournalEntry).count(),
                       db.query(AccountTransfer).count(), db.query(CashReconciliation).count())
+
+
+def labeled_accounts(context,monkeypatch):
+    import json
+    db,_=context
+    db.add_all([FinancialAccount(id=503,code='TEST-GCASH-2',name='Private fictional wallet 2',account_type='ewallet',subtype='gcash',currency='PHP',is_active=True,requires_physical_count=False,current_balance=99999),
+        FinancialAccount(id=504,code='TEST-METRO',name='Private fictional bank 3',account_type='bank',currency='PHP',is_active=True,requires_physical_count=False),
+        FinancialAccount(id=505,code='TEST-PNB',name='Private fictional bank 4',account_type='bank',currency='PHP',is_active=True,requires_physical_count=False)])
+    db.commit()
+    ids={'501':'TEST-GCASH','502':'TEST-BANK','503':'TEST-GCASH-2','504':'TEST-METRO','505':'TEST-PNB'}
+    aliases={key:{'id':uid,'code':ids[str(uid)]} for key,uid in {'owner_gcash':501,'dad_gcash':503,'owner_bpi':502,'metrobank':504,'pnb':505}.items()}
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON',json.dumps(ids))
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON',json.dumps(aliases))
+    return aliases
+
+
+def test_staff_friendly_label_only_and_owner_correction(context,monkeypatch):
+    db,_=context
+    labeled_accounts(context,monkeypatch)
+    result=svc.staff_destinations(db,11)
+    assert result['required'] is True
+    assert {item['label'] for item in result['destinations']}=={'Owner GCash',"Dad's GCash",'Owner BPI','Metrobank','PNB'}
+    assert all(set(item)=={'key','label','method'} for item in result['destinations'])
+    reject(403,lambda:svc.staff_destinations(db,12))
+    reject(422,lambda:svc.submit_observation(db,11,payload()))
+    reject(422,lambda:svc.submit_observation(db,11,payload(reported_destination_key='metrobank')))
+    p=payload(reported_destination_key='dad_gcash')
+    first=svc.submit_observation(db,11,p)
+    assert first['reported_destination_label']=="Dad's GCash"
+    assert 'reported_destination_account_id' not in first and 'reported_destination_account_code' not in first
+    assert svc.submit_observation(db,11,p)==first
+    reject(409,lambda:svc.submit_observation(db,11,p.model_copy(update={'reported_destination_key':'owner_gcash'})))
+    private=svc.owner_detail(db,12,first['id'])
+    assert private['reported_destination_account_id']==503 and private['reported_destination_account_code']=='TEST-GCASH-2'
+    reject(409,lambda:svc.review_observation(db,12,first['id'],decision()))
+    assert db.query(MoneyTransaction).count()==0
+    confirmed=svc.review_observation(db,12,first['id'],decision(destination_correction_acknowledged=True))
+    assert confirmed['status']=='received_pending_posting' and confirmed['receiving_account_id']==501
+    assert confirmed['reported_destination_account_id']==503 and "Dad's GCash"==confirmed['reported_destination_label']
+    assert 'independently corrected' in svc.owner_detail(db,12,first['id'])['review_history'][0]['reason']
+    assert db.query(MoneyTransaction).count()==0 and db.get(FinancialAccount,501).current_balance==99999
+
+
+def test_label_mapping_ambiguous_or_drift_fails_closed(context,monkeypatch):
+    import json
+    aliases=labeled_accounts(context,monkeypatch)
+    aliases['dad_gcash']=aliases['owner_gcash']
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON',json.dumps(aliases))
+    db,_=context
+    reject(503,lambda:svc.staff_destinations(db,11))
+    reject(503,lambda:svc.submit_observation(db,11,payload(reported_destination_key='owner_gcash')))
+    assert db.query(Observation).count()==0

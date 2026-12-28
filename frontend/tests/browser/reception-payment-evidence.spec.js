@@ -7,7 +7,7 @@ const demo={id:108,payment_date:'2026-12-26',method:'gcash',amount:'12345.67',
   has_photo:true,status:'unconfirmed',revision:1,actor_id:11,canonical_staff_id:'101',
   actor_display_name:'Fictional Reception Staff With a Very Long Display Name',review_history:[],
   has_candidate_duplicate:false,existing_payment_candidates:[]};
-async function fixture(page,{role='front_desk',denied=false,failOnce=false}={}){
+async function fixture(page,{role='front_desk',denied=false,failOnce=false,labels=false}={}){
   let calls=[],submitted=[];
   let actor=role==='owner'?12:11;
   let record={...demo};
@@ -21,6 +21,7 @@ async function fixture(page,{role='front_desk',denied=false,failOnce=false}={}){
       if(req.headers()['x-payment-operator']!==String(actor))return route.fulfill({status:409,json:{detail:'Account changed. Reopen payment evidence.'}});
       if(denied)return route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({detail:'Synthetic unavailable'})});
       if(p===path+'/own'||p===path+'/owner')body=[record];
+      if(p===path+'/destinations')body={required:labels,destinations:labels?[{key:'owner_gcash',label:'Owner GCash',method:'gcash'},{key:'dad_gcash',label:"Dad's GCash",method:'gcash'},{key:'owner_bpi',label:'Owner BPI',method:'bank_transfer'},{key:'metrobank',label:'Metrobank',method:'bank_transfer'},{key:'pnb',label:'PNB',method:'bank_transfer'}]:[]};
       if(p===path+'/owner/108')body=record;
       if(p===path+'/owner/destinations')body=[{id:501,code:'DEMO-GCASH',name:'Fictional GCash destination',method:'gcash'},{id:502,code:'DEMO-BANK',name:'Fictional bank destination',method:'bank_transfer'}];
       if(p===path+'/submit'){
@@ -151,6 +152,7 @@ for(const target of ['/reception-transactions','/reception-payments']){
         if(p==='/api/auth/login'){authenticated=true;return route.fulfill({json:{user:user()}});}
         if(p==='/api/auth/csrf')return route.fulfill({json:{csrf_token:'synthetic-testid'}});
         if(p==='/api/auth/change-password'){required=false;return route.fulfill({json:{ok:true}});}
+        if(p===path+'/destinations'&&authenticated&&!required)return route.fulfill({json:{required:false,destinations:[]}});
         if(p===destination && authenticated && !required)return route.fulfill({json:target==='/reception-transactions'?drawerFixture:[demo]});
         return route.fulfill({status:403,json:{detail:'Unexpected or unauthorized request'}});
       });
@@ -228,4 +230,25 @@ test('stale mutation cannot save under a different shared-device account',async(
   await expect(page.getByText('Account changed. Reopen payment evidence.',{exact:true})).toBeVisible();
   await expect(drawer).toHaveCount(0);
   expect(f.submitted).toHaveLength(0);
+});
+
+
+test('staff selects only the friendly reported account, never a private account ID or code',async({page})=>{
+  const f=await fixture(page,{labels:true});
+  await page.goto('/reception-payments');
+  await page.getByRole('button',{name:'Record payment',exact:true}).click();
+  const drawer=page.getByRole('dialog',{name:'Record payment'});
+  const options=drawer.getByLabel('Reported receiving account');
+  await expect(options).toHaveValue('');
+  await expect(options.getByRole('option')).toHaveCount(6);
+  await expect(drawer.getByLabel('Payment method')).toHaveCount(0);
+  await expect(drawer.getByRole('button',{name:'Save for review'})).toBeDisabled();
+  await options.selectOption('dad_gcash');
+  await drawer.getByLabel('Amount (PHP)',{exact:true}).fill('250.23');
+  await drawer.getByLabel('Online reference',{exact:true}).fill('FICT-RETRY-01');
+  await drawer.getByRole('button',{name:'Save for review'}).click();
+  await expect(page.getByText('Saved for owner review. Not yet confirmed.',{exact:true})).toBeVisible();
+  expect(f.submitted[0]).toMatchObject({reported_destination_key:'dad_gcash',method:'gcash'});
+  expect(Object.keys(f.submitted[0])).not.toContain('receiving_account_id');
+  expect(Object.keys(f.submitted[0])).not.toContain('reported_destination_account_code');
 });

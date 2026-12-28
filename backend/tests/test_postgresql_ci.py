@@ -24,13 +24,13 @@ pytestmark = pytest.mark.skipif(engine.dialect.name != 'postgresql', reason='Pos
 def test_postgresql_migration_head_and_auth_security_tables_exist():
     with engine.connect() as connection:
         head = connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-        assert head == '0021_reception_payment_evidence'
+        assert head == '0022_payment_destination_labels'
         columns = set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'")).scalars())
         assert {'must_change_password', 'session_version'} <= columns
         tables = set(connection.execute(text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'")).scalars())
     with engine.connect() as connection:
         fields=set(connection.execute(text("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='reception_payment_observations'")).scalars())
-        assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference','verified_credit_key'} <= fields
+        assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference','verified_credit_key','reported_destination_key','reported_destination_label','reported_destination_account_id','reported_destination_account_code'} <= fields
     for table in ('auth_login_failures','revoked_access_tokens','mutation_idempotency','operations_outbox_events','money_transactions','sale_orders','payable_adjustments','supplier_credits','supplier_credit_applications','supplier_credit_application_reversals','channel_payout_booking_links','channel_booking_stay_snapshots','breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots','reception_payment_observations','reception_payment_decisions'):
         assert table in tables
 
