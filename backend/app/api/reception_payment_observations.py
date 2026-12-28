@@ -105,3 +105,9 @@ def pool_photo(observation_id:int,db:Session=Depends(get_db),user=Depends(get_cu
     return Response(row.photo_bytes,media_type=row.photo_mime,headers={
         'Cache-Control':'no-store, private','Content-Disposition':f'attachment; filename="pool-admission-{observation_id}.{suffix}"',
         'X-Content-Type-Options':'nosniff'})
+
+
+@router.post('/owner/{observation_id}/pool-link-canonical')
+def pool_link(observation_id:int,payload:service.pool.LinkInput,response:Response,db:Session=Depends(get_db),user=Depends(same_operator)):
+    private(response)
+    return service.pool.link_posted_pool(db,user.id,observation_id,payload)
