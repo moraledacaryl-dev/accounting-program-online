@@ -169,7 +169,7 @@ for(const target of ['/reception-transactions','/reception-payments']){
       await page.locator('input[autocomplete="new-password"]').nth(0).fill('fixture-personal-password');
       await page.locator('input[autocomplete="new-password"]').nth(1).fill('fixture-personal-password');
       await page.getByRole('button',{name:'Save password & continue'}).click();
-      await expect(page).toHaveURL(new RegExp(target+');
+      await expect(page).toHaveURL(new RegExp(target+'$'));
       await expect(page.getByRole('heading',{name:target==='/reception-transactions'?'Reception Transactions':'My payment evidence'})).toBeVisible();
       await expect(page.locator('.app-shell,.sidebar,.section-navigation,.topbar,.profile-menu-wrap')).toHaveCount(0);
       expect(calls.filter(([,p])=>p===destination).every(([method,,wasRequired])=>method==='GET'&&!wasRequired)).toBe(true);
@@ -179,38 +179,6 @@ for(const target of ['/reception-transactions','/reception-payments']){
   }
 }
 for(const invalid of ['/reception-payments?booking=123','/reception-payments#review','//example.invalid','https://example.invalid','/login?next=/reception-payments','/change-password?next=/reception-payments','/\\example.invalid']){
-  test('invalid next does not survive first-login gate '+invalid,async({page})=>{
-    let signedIn=false,required=true;
-    await page.route('**/api/**',route=>{
-      const p=new URL(route.request().url()).pathname;
-      if(p==='/api/auth/me')return route.fulfill({status:signedIn?200:401,json:signedIn?{id:11,username:'fictional',role:'staff',permissions:required?[]:['dashboard.view'],must_change_password:required}:{detail:'Not signed in'}});
-      if(p==='/api/auth/login'){signedIn=true;return route.fulfill({json:{user:{must_change_password:true}}});}
-      if(p==='/api/auth/csrf')return route.fulfill({json:{csrf_token:'synthetic'}});
-      if(p==='/api/auth/change-password'){required=false;return route.fulfill({json:{ok:true}});}
-      return route.fulfill({json:[]});
-    });
-    await page.goto('/login?next='+encodeURIComponent(invalid));
-    await page.getByLabel('Username',{exact:true}).fill('fictional');
-    await page.locator('input[autocomplete="current-password"]').fill('fixture-temporary-password');
-    await page.getByRole('button',{name:'Sign in',exact:true}).click();
-    await expect(page).toHaveURL(/\/change-password$/);
-    await page.locator('input[autocomplete="current-password"]').fill('fixture-temporary-password');
-    await page.locator('input[autocomplete="new-password"]').nth(0).fill('fixture-personal-password');
-    await page.locator('input[autocomplete="new-password"]').nth(1).fill('fixture-personal-password');
-    await page.getByRole('button',{name:'Save password & continue'}).click();
-    await expect(page).toHaveURL(/\/dashboard$/);
-  });
-}
-));
-      await expect(page.getByRole('heading',{name:target==='/reception-transactions'?'Reception Transactions':'My payment evidence'})).toBeVisible();
-      await expect(page.locator('.app-shell,.sidebar,.section-navigation,.topbar,.profile-menu-wrap')).toHaveCount(0);
-      expect(calls.filter(([,p])=>p===destination).every(([method,,wasRequired])=>method==='GET'&&!wasRequired)).toBe(true);
-      expect(calls.some(([,p])=>p===path+'/owner/destinations')).toBe(false);
-      expect(calls.filter(([method])=>method==='POST').map(([,p])=>p)).toEqual(signedInInitially?['/api/auth/change-password']:['/api/auth/login','/api/auth/change-password']);
-    });
-  }
-}
-for(const invalid of ['//example.invalid','https://example.invalid','/login?next=/reception-payments','/change-password?next=/reception-payments','/\\example.invalid']){
   test('invalid next does not survive first-login gate '+invalid,async({page})=>{
     let signedIn=false,required=true;
     await page.route('**/api/**',route=>{
