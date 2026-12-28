@@ -8,3 +8,5 @@ from app.models.reception_payment import ReceptionPaymentObservation, ReceptionP
 from app.models.cash_custody import CashCustodyObservation
 
 from app.models.pool_cash_certification import PoolFirstEntryEvidence, PoolCashCloseEvidence
+
+from app.models.pool_online_proof import PoolOnlineFirstEntryEvidence

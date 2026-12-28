@@ -32,6 +32,14 @@ class ReceptionPaymentObservation(Base):
     booking_reference: Mapped[str | None] = mapped_column(String(120))
     folio_reference: Mapped[str | None] = mapped_column(String(120))
     note: Mapped[str | None] = mapped_column(Text)
+    payment_purpose: Mapped[str | None] = mapped_column(String(16))
+    pool_adults: Mapped[int | None] = mapped_column(Integer)
+    pool_children: Mapped[int | None] = mapped_column(Integer)
+    pool_service_date: Mapped[date | None] = mapped_column(Date, index=True)
+    pool_window_key: Mapped[str | None] = mapped_column(String(64))
+    pool_window_start: Mapped[str | None] = mapped_column(String(40))
+    pool_window_end: Mapped[str | None] = mapped_column(String(40))
+    pool_mapping_revision: Mapped[str | None] = mapped_column(String(80))
     photo_mime: Mapped[str | None] = mapped_column(String(30))
     photo_sha256: Mapped[str | None] = mapped_column(String(64), index=True, unique=True)
     photo_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
@@ -53,6 +61,7 @@ class ReceptionPaymentObservation(Base):
     __table_args__ = (
         UniqueConstraint('actor_id', 'request_key', name='uq_reception_payment_request'),
         CheckConstraint("amount > 0", name='ck_reception_payment_positive'),
+        CheckConstraint("(payment_purpose IS NULL OR payment_purpose='other') AND pool_adults IS NULL AND pool_children IS NULL AND pool_service_date IS NULL AND pool_window_key IS NULL AND pool_window_start IS NULL AND pool_window_end IS NULL AND pool_mapping_revision IS NULL OR payment_purpose IS NOT NULL AND payment_purpose='pool' AND pool_adults IS NOT NULL AND pool_children IS NOT NULL AND pool_adults BETWEEN 0 AND 1000 AND pool_children BETWEEN 0 AND 1000 AND pool_adults+pool_children>0 AND pool_service_date IS NOT NULL AND pool_window_key IS NOT NULL AND pool_window_start IS NOT NULL AND pool_window_end IS NOT NULL AND pool_mapping_revision IS NOT NULL",name='ck_reception_pool_purpose'),
         CheckConstraint("method IN ('bank_transfer','gcash')", name='ck_reception_payment_online_only'),
         CheckConstraint("status IN ('unconfirmed','discrepancy','received_pending_posting','linked_existing')", name='ck_reception_payment_status'),
         CheckConstraint("status NOT IN ('received_pending_posting','linked_existing') OR (verified_receiving_account_id IS NOT NULL AND verified_receiving_account_code IS NOT NULL AND verified_credit_key IS NOT NULL)",name='ck_reception_verified_destination'),

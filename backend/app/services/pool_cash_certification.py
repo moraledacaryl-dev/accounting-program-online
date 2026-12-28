@@ -171,6 +171,9 @@ def save_entry(db,user,transaction_id,payload):
     require(payload.proof_note.strip().isprintable() and len(payload.proof_note.strip())>=10)
     photo,photo_hash=_photo(payload)
     require(photo and photo_hash)
+    from app.models.pool_online_proof import PoolOnlineFirstEntryEvidence
+    require(not db.execute(select(PoolOnlineFirstEntryEvidence.id).where(PoolOnlineFirstEntryEvidence.photo_sha256==photo_hash).limit(1)).first(),
+            'This admission receipt is already attributed to an online payment. Hold for review.')
     request=proof_input(payload,row,user,photo_hash)
     source_hash=rows_digest([item])
     old=db.execute(select(Entry).where(Entry.owner_id==user.id,Entry.request_key==str(payload.request_key))).scalar_one_or_none()
@@ -201,6 +204,9 @@ def read_entry(db,entry,row,meta,window,binding):
             and data['binding']==binding and rows_digest([(row,meta)])==entry.source_hash==data['source_hash'],
             'Pool receipt changed after first-entry review.')
     require(entry.photo_sha256==sha256(entry.photo_bytes).hexdigest())
+    from app.models.pool_online_proof import PoolOnlineFirstEntryEvidence
+    require(not db.execute(select(PoolOnlineFirstEntryEvidence.id).where(PoolOnlineFirstEntryEvidence.photo_sha256==entry.photo_sha256).limit(1)).first(),
+            'Admission receipt has conflicting online evidence. Hold for review.')
     first=data['first_entry'];a=approval(db,row,meta,window)
     require(asdict(a)==first['approval'] and entry.owner_id!=a.recorder_id and entry.owner_id==data['request']['owner_id']
             and entry.photo_sha256==first['first_entry_evidence_digest'] and first['approved_at']==entry.verified_at)
