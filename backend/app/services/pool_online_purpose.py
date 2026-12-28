@@ -140,6 +140,8 @@ def verification(db,row):
         from app.services import reception_payment_observation as service
         data=json.loads(proof.evidence_json)
         require(digest(data)==proof.evidence_hash and sha256(proof.photo_bytes).hexdigest()==proof.photo_sha256)
+        require(not db.execute(select(CashProof.id).where(CashProof.photo_sha256==proof.photo_sha256).limit(1)).first(),
+                'Admission receipt has conflicting cash evidence. Hold for review.')
         reported=json.loads(canonical(report_snapshot(row)))
         require(data['reported']==reported and data['reported_payload_hash']==row.payload_hash and data['owner_id']==row.reviewer_id==proof.owner_id
                 and data['review_revision']==row.revision==proof.review_revision and data['actor_id']==row.actor_id
