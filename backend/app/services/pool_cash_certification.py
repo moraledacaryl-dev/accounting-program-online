@@ -21,7 +21,7 @@ from app.models.pool_cash_certification import PoolFirstEntryEvidence as Entry, 
 from app.services import daily_cash_lane as lane
 from app.services import cash_custody as custody
 from app.services.reception_payment_observation import _photo, MAX_IMAGE
-from app.services.pool_receipt_evidence import Approval, ClosedDay, MANILA, snapshot
+from app.services.pool_receipt_evidence import Approval, MANILA
 from app.services.pool_day_certification import FirstEntry, rows_digest, _entries
 
 
@@ -118,7 +118,9 @@ def scoped_rows(db,day,account,mapping):
         # This is the canonical structured prefix, never the free-form note.
         require(row.notes.splitlines()[0]==json.dumps(meta,sort_keys=True,separators=(',',':'),ensure_ascii=True))
         require(row.reference_no and not lane.duplicate(db,row.reference_no,exclude=row.id))
-        require(type(meta['pool_adults']) is int and type(meta['pool_children']) is int and meta['pool_adults']+meta['pool_children']>0)
+        require(type(meta['pool_adults']) is int and type(meta['pool_children']) is int
+                and 0<=meta['pool_adults']<=1000 and 0<=meta['pool_children']<=1000
+                and meta['pool_adults']+meta['pool_children']>0)
         result.append((row,meta))
     return result
 
@@ -136,7 +138,8 @@ def approval(db,row,meta,window):
     audit=json.dumps(review,sort_keys=True,separators=(',',':'),ensure_ascii=True)
     require(row.notes.splitlines()[1:]==['Approved: Daily cash review '+audit])
     refhash=sha256(row.reference_no.encode()).hexdigest()
-    require(row.external_id==refhash and row.reference_no==row.reference_no.strip().upper())
+    require(row.external_id==refhash and row.reference_no==row.reference_no.strip().upper()
+            and re.fullmatch(r'[A-Z0-9][A-Z0-9 ._/-]{0,119}',row.reference_no))
     cents=Decimal(str(row.amount))*100
     require(cents>0 and cents==cents.to_integral_value())
     require(re.fullmatch(r'[1-9][0-9]{0,18}',meta['staff']))
@@ -223,13 +226,15 @@ def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
         require(row.status=='approved' and row.id in exact,'Every approved pool cash receipt needs original first-entry proof.')
         evidence=exact.pop(row.id);first.append(read_entry(db,evidence,row,meta,window,binding));ids.append([evidence.id,evidence.content_hash])
     require(not exact,'Pool cash receipt changed or moved after proof.')
-    # Validate canonical cash receipt projection ONLY. This is not an exported
-    # complete source: online, prepaid, mixed and unknown tenders remain held.
+    # Use typed first-entry validation from #468, but never instantiate a
+    # complete ClosedDay/ReceiptSnapshot while any tender source is unverified.
+    # This is a physical-cash receipt subtotal, not total paid admissions.
     try:
         approvals=_entries(tuple(first),rows,window,user.id,n)
-        local_proof=ClosedDay(day,(window,),binding['mapping_revision'],account.id,account.code,category['id'],n,True,approvals,False)
-        receipts=snapshot(day,local_proof,rows,n)['receipts']
     except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError): lane.fail(409,'Cash receipt evidence is incomplete or changed.')
+    receipts=[{'transaction_id':a.transaction_id,'reference_digest':a.reference_digest,
+               'cash_centavos':a.cash_centavos,'adults':a.adults,'children':a.children} for a in approvals]
+    require(len({r['reference_digest'] for r in receipts})==len(receipts))
     custody_cfg=custody.scope()
     custody_box=lane.account(db,custody_cfg,'pool_money',lock=lock)
     require(custody_box.id==account.id and custody_box.code==account.code)
@@ -246,15 +251,14 @@ def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
             and box.closing_amount is not None and instant(box.opened_at)<=window[1]
             and window[2]<=instant(box.closed_at)<=instant(box.reviewed_at)<=n,
             'Pool cash custody has not been independently verified for this same full window.')
-    cents=sum(x['cash_received'] for x in receipts)
+    cents=sum(x['cash_centavos'] for x in receipts)
     require((box.closing_amount-box.opening_amount)*100==cents,'Pool Money count does not match verified cash receipts. Review discrepancy.')
     box_data={k:getattr(box,k) for k in ('id','account_id','account_code','actor_id','actor_username','staff_id',
                                        'opening_amount','closing_amount','opened_at','closed_at','reviewer_id',
                                        'reviewer_username','reviewed_at','review_decision','review_reason','opening_note','closing_note')}
     return {'binding':binding,'receipt_ids':ids,'source_hash':rows_digest(rows),'receipts_hash':digest(receipts),
             'custody_id':box.id,'custody_hash':digest(box_data),'cash_centavos':cents,'receipt_count':len(receipts),
-            'adults':sum(x['quantity'] for r in receipts for x in r['lines'] if x['category']=='chargeable_adult'),
-            'children':sum(x['quantity'] for r in receipts for x in r['lines'] if x['category']=='chargeable_child')}
+            'adults':sum(r['adults'] for r in receipts),'children':sum(r['children'] for r in receipts)}
 
 
 def latest(db,day,account_id,window_key):
