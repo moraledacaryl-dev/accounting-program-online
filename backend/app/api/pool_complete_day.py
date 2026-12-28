@@ -52,6 +52,11 @@ def _authorized_key(setting="ACCOUNTING_POOL_RECEIPTS_KEY", *, excluded_keys=())
        'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY','ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN','ACCOUNTING_POS_BREAKFAST_KEY',
        'ACCOUNTING_POOL_REGISTER_KEY','RECEPTION_ACCOUNTING_POOL_RECEIPTS_KEY'))
     other.update(os.getenv(name, '').strip() for name in excluded_keys)
+    # The aggregate credential must never authenticate a receipt-level source.
+    other.update(os.getenv(name, '').strip() for name in (
+        'ACCOUNTING_POOL_RECEIPTS_KEY', 'ACCOUNTING_PARENT_POOL_PAYMENTS_KEY',
+        'ACCOUNTING_PARENT_ROOM_REGISTRY_KEY', 'ACCOUNTING_POOL_RECEIPT_EVIDENCE_KEY',
+    ) if name != setting)
     if not (32<=len(key)<=256 and key.isascii() and key.isprintable() and not looks_like_placeholder_secret(key) and key not in other):
         raise ValueError('Unavailable source credential')
     return key

@@ -121,6 +121,8 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
     with monkeypatch.context() as isolated:
         isolated.setenv('ACCOUNTING_PARENT_POOL_PAYMENTS_KEY', receipt_key)
         assert private.get(parent_path, headers={'X-Parent-Pool-Payments-Key': receipt_key}).status_code == 503
+        # Reciprocal: the aggregate credential must also disable the receipt-level path.
+        assert private.get(path, headers=headers).status_code == 503
     online_tx.is_reversed=True;db.commit()
     assert private.get(parent_path, headers=parent_headers).status_code == 503
     assert private.get(path,headers=headers).status_code==503
