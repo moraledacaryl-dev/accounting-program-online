@@ -45,10 +45,10 @@ export default function AppFrame({ children }) {
     );
   }
 
-  // Reception is a direct-entry, independently authorized read-only surface.
+  // Reception is a direct-entry, independently authorized scoped surface.
   // Keep the standard authentication guard, but do not offer Accounting's
   // general navigation or header actions from this workflow.
-  if (pathname === '/reception-transactions') {
+  if (['/reception-transactions','/breakfast-planning','/daily-cash-entry','/cash-custody'].includes(pathname) || (pathname === '/reception-payments' && user?.role !== 'owner')) {
     return (
       <>
         <AccessibilityEnhancer />

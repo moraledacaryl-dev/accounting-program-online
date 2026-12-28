@@ -117,3 +117,12 @@ api_router.include_router(breakfast_entitlement_router, prefix='/breakfast', tag
 
 api_router.include_router(reception_cash_router, prefix="/integrations/reception", tags=["reception"])
 api_router.include_router(reception_transactions_router, prefix="/reception-transactions", tags=["reception"])
+
+from app.api.daily_cash_entry import router as daily_cash_entry_router
+api_router.include_router(daily_cash_entry_router, prefix='/daily-cash-entry', tags=['daily-cash-entry'])
+
+from app.api.reception_payment_observations import router as reception_payment_observations_router
+api_router.include_router(reception_payment_observations_router, prefix='/reception-payment-observations', tags=['reception-payment-evidence'])
+
+from app.api.cash_custody import router as cash_custody_router
+api_router.include_router(cash_custody_router,prefix='/cash-custody',tags=['cash-custody'])

@@ -116,10 +116,21 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
         c.execute("INSERT INTO bookings(id,guest_name,room_name,channel,status,check_in,check_out,gross_amount,deposit_amount,breakfast_included) VALUES (1,'Fixture','101','Walk-in','checked_in','2026-12-24','2026-12-25',3500,500,2)")
         c.execute("INSERT INTO room_breakfast_logs(id,breakfast_no,booking_id,meal_date,quantity,charged_amount,charge_to_room,cogs_amount) VALUES (1,'BF-HIST',1,'2026-12-24',2,200,1,100)")
         before=(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
+    migrate('0020_breakfast_preselection')
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='reception_payment_observations'").fetchone()[0]==0
+    migrate('0021_reception_payment_evidence')
+    with sqlite3.connect(path) as c:
+        assert 'reported_destination_key' not in {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
     migrate('head')
     with sqlite3.connect(path) as c:
+        assert {'reported_destination_key','reported_destination_label','reported_destination_account_id','reported_destination_account_code'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
+        assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
+        assert c.execute('SELECT COUNT(*) FROM reception_payment_observations').fetchone()[0]==0
+        assert c.execute('SELECT COUNT(*) FROM reception_payment_decisions').fetchone()[0]==0
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0020_breakfast_preselection'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0023_cash_custody_observations'
+        assert c.execute('SELECT COUNT(*) FROM cash_custody_observations').fetchone()[0]==0
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'))
 
 @pytest.mark.parametrize('legacy_date_kind',['timestamp','unknown'])
@@ -212,3 +223,111 @@ def test_night_before_plan_edit_cancel_reserve_and_no_financial_events(ctx,monke
     assert c.put(endpoint,json={**payload,'expected_revision':1,'cancel':True}).status_code==409
     assert db.query(BreakfastPlanSlot).count()==2 and db.query(BreakfastGuestSlot).count()==1
     assert all(db.query(model).count()==0 for model in (MoneyTransaction,JournalEntry,BookingFolioLine,StockMovement,RoomBreakfastLog))
+
+def test_breakfast_plan_revision_audit_individual_actor_and_atomicity(ctx,monkeypatch):
+    import json
+    from app.services import breakfast_plans
+    from app.models.entities import AuditEvent, BreakfastPlanSlot
+    db,actor,c,bid,day,h=ctx
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED','true')
+    monkeypatch.setattr(breakfast_plans,'catalog',lambda key: {'meals':[{'catalog_item_id':1,'name':'Pancakes'}],'drinks':breakfast_plans.DRINKS})
+    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==200
+    endpoint=f'/breakfast/plans/{bid}/{day}'
+    def events():
+        return db.query(AuditEvent).filter_by(entity_type='breakfast_plan_slot').order_by(AuditEvent.id).all()
+    actor.id=101
+    payload={'guest_slot':1,'expected_revision':0,'catalog_item_id':1,'drink_choice':'brewed_coffee','note':'Fixture only'}
+    created=c.put(endpoint,json=payload)
+    assert created.status_code==200,created.text
+    assert c.put(endpoint,json=payload).json()==created.json()
+    actor.id=102;actor.username='fictional-security'
+    assert c.put(endpoint,json={**payload,'drink_choice':'sikwate'}).status_code==409
+    changed={**payload,'expected_revision':1,'drink_choice':'sikwate'}
+    assert c.put(endpoint,json=changed).status_code==200
+    assert c.put(endpoint,json=changed).status_code==200
+    actor.permissions={'bookings.view'}
+    assert c.put(endpoint,json={'guest_slot':1,'expected_revision':2,'cancel':True}).status_code==403
+    actor.permissions={'bookings.view','bookings.edit'}
+    real_audit=breakfast_plans.record_audit
+    def failed_audit(*args,**kwargs):
+        raise ValueError('Synthetic audit failure')
+    monkeypatch.setattr(breakfast_plans,'record_audit',failed_audit)
+    assert c.put(endpoint,json={'guest_slot':1,'expected_revision':2,'cancel':True}).status_code==400
+    assert db.query(BreakfastPlanSlot).one().revision==2
+    assert len(events())==2
+    monkeypatch.setattr(breakfast_plans,'record_audit',real_audit)
+    assert c.put(endpoint,json={'guest_slot':1,'expected_revision':2,'cancel':True}).status_code==200
+    rows=events()
+    assert [(r.action,r.user_id,r.username) for r in rows]==[
+        ('created',101,'front-desk'),('updated',102,'fictional-security'),('cancelled',102,'fictional-security')]
+    assert len({r.correlation_id for r in rows})==3
+    assert json.loads(rows[0].before_json)=={}
+    assert json.loads(rows[1].before_json)['drink_choice']=='brewed_coffee'
+    assert json.loads(rows[1].after_json)['drink_choice']=='sikwate'
+    assert json.loads(rows[2].after_json)['status']=='cancelled'
+    assert [json.loads(r.after_json)['revision'] for r in rows]==[1,2,3]
+    assert all(json.loads(r.after_json)['booking_id']==bid for r in rows)
+    assert all(db.query(model).count()==0 for model in (BreakfastReservation,BreakfastGuestSlot,MoneyTransaction,JournalEntry,BookingFolioLine,StockMovement,RoomBreakfastLog))
+
+
+def test_named_staff_breakfast_planning_is_narrow_and_default_off(ctx,monkeypatch):
+    from app.services import breakfast_plans
+    from app.models.entities import AuditEvent, BreakfastPlanSlot
+    db,actor,c,bid,day,h=ctx
+    actor.id=101;actor.is_active=True;actor.must_change_password=False
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED','true')
+    monkeypatch.setattr(breakfast_plans,'catalog',lambda key: {'meals':[{'catalog_item_id':1,'name':'Pancakes'}],'drinks':breakfast_plans.DRINKS})
+    assert c.put(path(bid,day),json={'included_count':2,'confirmed':True}).status_code==200
+    rooms='/breakfast/staff-planning/'+day
+    endpoint=f'/breakfast/staff-planning/{bid}/{day}'
+    payload={'guest_slot':1,'expected_revision':0,'catalog_item_id':1,'drink_choice':'brewed_coffee'}
+    monkeypatch.delenv('ACCOUNTING_BREAKFAST_STAFF_PLANNING_ENABLED',raising=False)
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_RECEPTION_USER_IDS','101')
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_SECURITY_USER_IDS','102')
+    assert c.get(rooms).status_code==403
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_STAFF_PLANNING_ENABLED','true')
+    actor.permissions=set()
+    assert c.get(path(bid,day)).status_code==403
+    assert c.put(path(bid,day),json={'included_count':1,'confirmed':True}).status_code==403
+    assert c.get(rooms).status_code==409
+    c.headers['X-Planning-Operator']='101'
+    listed=c.get(rooms)
+    assert listed.status_code==200,listed.text
+    assert listed.headers['Cache-Control']=='no-store'
+    assert listed.json()['rooms'][0]['room_name']=='Room 101'
+    assert 'additional_price' not in listed.text and 'guest_name' not in listed.text
+    assert c.get(endpoint).status_code==200
+    assert c.put(endpoint,json=payload).status_code==200
+    actor.id=102;actor.username='fictional-security';actor.role='employee'
+    # A Front Desk tab cannot read, change or cancel as the next named Security user.
+    assert c.get(rooms).status_code==409
+    assert c.get(endpoint).status_code==409
+    for change in ({**payload,'expected_revision':1,'drink_choice':'sikwate'},
+                   {'guest_slot':1,'expected_revision':1,'cancel':True}):
+        stopped=c.put(endpoint,json=change)
+        assert stopped.status_code==409 and stopped.headers['Cache-Control']=='no-store'
+    assert db.query(BreakfastPlanSlot).one().revision==1
+    assert db.query(AuditEvent).filter_by(entity_type='breakfast_plan_slot').count()==1
+    c.headers['X-Planning-Operator']='102'
+    assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'sikwate'}).status_code==200
+    assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'sikwate'}).status_code==200
+    assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'brewed_coffee'}).status_code==409
+    assert c.put(endpoint,json={**payload,'expected_revision':2,'price':0}).status_code==422
+    actor.id=103
+    assert c.get(rooms).status_code==403
+    assert c.put(endpoint,json={**payload,'expected_revision':2}).status_code==403
+    actor.id=102;actor.must_change_password=True
+    assert c.get(rooms).status_code==403
+    actor.must_change_password=False;actor.is_active=False
+    assert c.get(rooms).status_code==403
+    actor.is_active=True;actor.role='owner'
+    assert c.get(rooms).status_code==403
+    actor.role='employee'
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_RECEPTION_USER_IDS','101,102')
+    assert c.get(rooms).status_code==403
+    monkeypatch.setenv('ACCOUNTING_BREAKFAST_RECEPTION_USER_IDS','101,broken')
+    assert c.get(rooms).status_code==403
+    assert db.query(BreakfastPlanSlot).one().revision==2
+    rows=db.query(AuditEvent).filter_by(entity_type='breakfast_plan_slot').order_by(AuditEvent.id).all()
+    assert [(row.user_id,row.action) for row in rows]==[(101,'created'),(102,'updated')]
+    assert all(db.query(model).count()==0 for model in (BreakfastReservation,BreakfastGuestSlot,MoneyTransaction,JournalEntry,BookingFolioLine,StockMovement,RoomBreakfastLog))

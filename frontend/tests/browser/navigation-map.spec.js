@@ -42,7 +42,7 @@ test('inventory includes every static and dynamic page source', () => {
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
   // Authentication and direct-entry Reception screens intentionally have
   // no sidebar; each has explicit access/navigation coverage below.
-  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/reception-transactions'];
+  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/reception-transactions', '/breakfast-planning', '/daily-cash-entry','/cash-custody', '/reception-payments'];
   for (const route of sourceRoutes) {
     if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);
@@ -258,4 +258,48 @@ for (const route of ['/room-types', '/inventory-items', '/integrations/payroll']
   const links = page.locator('.section-navigation__links a'); await expect(links.first()).toBeVisible();
   const geometry = await links.evaluateAll(items => items.map(item => { const r = item.getBoundingClientRect(); return { left: r.left, right: r.right, height: r.height }; }));
   for (const rect of geometry) { expect(rect.left).toBeGreaterThanOrEqual(0); expect(rect.right).toBeLessThanOrEqual(390); expect(rect.height).toBeGreaterThanOrEqual(40); }
+});
+
+
+test('named breakfast planning direct entry is isolated and denies revoked access', async ({ page }) => {
+  let denied=false;
+  let current=[];
+  const mutations=[];
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url());
+    const method=route.request().method();
+    if(url.pathname==='/api/auth/me') return route.fulfill({json:{id:101,username:'fictional-security',role:'staff',permissions:[]}});
+    const prefix='/api/breakfast/staff-planning/';
+    if(!url.pathname.startsWith(prefix))return route.fulfill({status:404,json:{detail:'Unexpected request'}});
+    if(denied)return route.fulfill({status:403,json:{detail:'Access restricted'}});
+    const parts=url.pathname.slice(prefix.length).split('/');
+    const day=parts[parts.length-1];
+    if(parts.length===1)return route.fulfill({json:{service_date:day,rooms:[{booking_id:201,room_name:'Fixture room',service_date:day,confirmed:true,included_count:1,included_remaining:1,used_slots:[],available_included_slots:[1]}]}});
+    if(method==='PUT'){
+      const payload=route.request().postDataJSON();
+      mutations.push(payload);
+      current=[{id:1,guest_slot:1,catalog_item_id:1,meal_name:'Fixture toast',drink_choice:payload.drink_choice,note:payload.note,revision:mutations.length,status:'planned'}];
+      return route.fulfill({json:current[0]});
+    }
+    return route.fulfill({json:{plans:current,catalog:{meals:[{catalog_item_id:1,name:'Fixture toast'}],drinks:{brewed_coffee:'Brewed coffee',sikwate:'Sikwate'}}}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/breakfast-planning');
+  await expect(page.getByRole('heading',{name:'Breakfast choices',exact:true})).toBeVisible();
+  await expect(page.locator('.sidebar,.section-navigation')).toHaveCount(0);
+  await page.getByLabel('Room',{exact:true}).selectOption('201');
+  await page.getByLabel('Meal for guest 1').selectOption('1');
+  await page.getByLabel('Drink for guest 1').selectOption('brewed_coffee');
+  await page.getByRole('button',{name:'Save choice'}).click();
+  await expect(page.getByText('Guest 1 · Included · Saved',{exact:true})).toBeVisible();
+  await page.getByLabel('Drink for guest 1').selectOption('sikwate');
+  await page.getByRole('button',{name:'Save choice'}).click();
+  await expect.poll(()=>mutations.length).toBe(2);
+  expect(mutations.map(x=>x.expected_revision)).toEqual([0,1]);
+  expect(mutations.every(x=>!('price' in x)&&!('actor_id' in x))).toBe(true);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  denied=true;
+  await page.getByRole('button',{name:'Refresh rooms'}).click();
+  await expect(page.locator('main[data-route="/breakfast-planning"] p[role="status"]')).toHaveText('Access restricted');
+  await expect(page.getByRole('button',{name:'Save choice'})).toHaveCount(0);
 });

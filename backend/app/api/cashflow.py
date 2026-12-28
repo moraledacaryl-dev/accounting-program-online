@@ -23,6 +23,7 @@ from app.services.money_transaction_mutation_service import (
 )
 from app.services.permission_service import get_user_permission_keys
 from app.services.settlement_reversal_guard import ensure_linked_settlement_mutable
+from app.services.daily_cash_lane import SOURCE as STAFF_CASH_SOURCE
 
 router = APIRouter()
 
@@ -98,6 +99,8 @@ def add_transaction(
     user=Depends(require_any_permissions('cashflow.money_in', 'cashflow.money_out')),
 ):
     _authorize_cashflow_direction(db, user, payload.direction)
+    if (payload.external_source or '').strip().casefold() == STAFF_CASH_SOURCE:
+        raise HTTPException(409, 'Use the named daily cash entry workflow.')
     try:
         return create_money_transaction(db, payload, username=getattr(user, 'username', None))
     except ValueError as e:
@@ -114,6 +117,8 @@ def edit_transaction(
 ):
     current = _transaction_for_direction_auth(db, transaction_id)
     _authorize_cashflow_direction(db, user, current.direction)
+    if current.external_source == STAFF_CASH_SOURCE:
+        raise HTTPException(409, 'Named cash entries require independent owner review.')
     if payload.direction is not None and _normalize_direction(payload.direction) != _normalize_direction(current.direction):
         _authorize_cashflow_direction(db, user, payload.direction)
     try:
@@ -132,6 +137,8 @@ def remove_transaction(
 ):
     current = _transaction_for_direction_auth(db, transaction_id)
     _authorize_cashflow_direction(db, user, current.direction)
+    if current.external_source == STAFF_CASH_SOURCE:
+        raise HTTPException(409, 'Named cash entries require independent owner review.')
     try:
         return delete_money_transaction(db, transaction_id)
     except ValueError as e:
@@ -148,6 +155,8 @@ def approve_transaction(
 ):
     current = _transaction_for_direction_auth(db, transaction_id)
     _authorize_cashflow_direction(db, user, current.direction)
+    if current.external_source == STAFF_CASH_SOURCE:
+        raise HTTPException(409, 'Named cash entries require independent owner review.')
     try:
         return approve_money_transaction(db, transaction_id, payload, username=getattr(user, 'username', None))
     except ValueError as e:
@@ -164,6 +173,8 @@ def cancel_transaction(
 ):
     current = _transaction_for_direction_auth(db, transaction_id)
     _authorize_cashflow_direction(db, user, current.direction)
+    if current.external_source == STAFF_CASH_SOURCE:
+        raise HTTPException(409, 'Named cash entries require independent owner review.')
     try:
         ensure_linked_settlement_mutable(db, current)
         return cancel_money_transaction(db, transaction_id, payload, username=getattr(user, 'username', None))
@@ -181,6 +192,8 @@ def reverse_transaction(
 ):
     current = _transaction_for_direction_auth(db, transaction_id)
     _authorize_cashflow_direction(db, user, current.direction)
+    if current.external_source == STAFF_CASH_SOURCE and (user.role != 'owner' or current.status not in {'approved','posted'} or not (payload.reason or '').strip()):
+        raise HTTPException(409, 'Only an owner may reverse a confirmed daily cash receipt with a reason.')
     try:
         ensure_linked_settlement_mutable(db, current)
         return reverse_money_transaction(db, transaction_id, payload, username=getattr(user, 'username', None))

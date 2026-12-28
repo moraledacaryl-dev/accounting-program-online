@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import os
 from typing import Iterable
 
 from sqlalchemy import and_, func, or_
@@ -14,7 +16,9 @@ from app.models.entities import (
     CashReconciliation,
     CashReconciliationLine,
     CashflowTemplate,
+    EventPayment,
     FinancialAccount,
+    IntegrationReviewItem,
     JournalEntry,
     MoneyTransaction,
     Payable,
@@ -37,6 +41,7 @@ from app.schemas.cashflow import (
     ReceivableCollectPayload,
     ReceivableCreate,
 )
+from app.services.audit_service import record_audit
 from app.services.bir_service import ensure_date_unlocked
 from app.services.code_service import ensure_editable_after_create, generate_code
 from app.services.restaurant_service import create_approved_record
@@ -653,13 +658,116 @@ def create_financial_account(db: Session, payload: FinancialAccountCreate):
     return _serialize_account(row)
 
 
-def update_financial_account(db: Session, account_id: int, payload: FinancialAccountUpdate):
-    row = db.get(FinancialAccount, int(account_id))
+def _lock_financial_accounts(db: Session, account_ids: Iterable[int]) -> dict[int, FinancialAccount]:
+    ids = sorted({int(account_id) for account_id in account_ids})
+    rows = (
+        db.query(FinancialAccount).filter(FinancialAccount.id.in_(ids))
+        .order_by(FinancialAccount.id.asc()).populate_existing().with_for_update().all()
+    )
+    if len(rows) != len(ids):
+        raise ValueError('Financial account not found.')
+    return {int(row.id): row for row in rows}
+
+
+def _require_active_account(row: FinancialAccount) -> None:
+    if not row.is_active:
+        raise ValueError('This financial account is inactive. Choose an active account.')
+
+
+def _ensure_unused_main_safe(db: Session, row: FinancialAccount) -> None:
+    # Conservative retirement of this specific unused default only. The locked
+    # account remains in the ledger and prevents the bootstrap from recreating it.
+    if row.code != 'SAFE-MAIN' or row.account_type != 'safe':
+        raise ValueError('Retirement requires the original Main Safe account.')
+    if row.opening_balance != 0 or row.current_balance != 0:
+        raise ValueError('Main Safe must have zero opening and current balances.')
+    if (os.getenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID', '').strip() == str(row.id)
+            or os.getenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE', '').strip().upper() == row.code):
+        raise ValueError('Main Safe is configured as an active receiving account.')
+    configured_daily = os.getenv('ACCOUNTING_DAILY_CASH_ENTRY_SCOPE_JSON', '').strip()
+    if configured_daily:
+        try:
+            daily_accounts = json.loads(configured_daily)['accounts']
+            if not isinstance(daily_accounts, dict):
+                raise ValueError('invalid scope')
+            for account in daily_accounts.values():
+                if not isinstance(account, dict):
+                    raise ValueError('invalid scope')
+                if str(account.get('id')) == str(row.id) or account.get('code') == row.code:
+                    raise ValueError('Main Safe is configured for daily cash entry.')
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError('Review configured daily cash account assignments before retirement.') from exc
+    # This account must not be retired if any configured online destination
+    # or reported/verified payment evidence could still reference it, even
+    # when the related intake switches are off.
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate mapping key')
+            result[key] = value
+        return result
+    try:
+        for config_name in ('ACCOUNTING_RECEPTION_PAYMENT_DESTINATIONS_JSON',
+                            'ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON'):
+            raw = os.getenv(config_name, '').strip()
+            if not raw:
+                continue
+            mapping = json.loads(raw, object_pairs_hook=unique_pairs)
+            if not isinstance(mapping, dict):
+                raise ValueError('invalid destination mapping')
+            for key, value in mapping.items():
+                if config_name.endswith('REPORTED_DESTINATIONS_JSON'):
+                    if not isinstance(value, dict) or set(value) != {'id','code'} or type(value['id']) is not int or not isinstance(value['code'], str):
+                        raise ValueError('invalid reported destination mapping')
+                    account_id, code = value['id'], value['code']
+                else:
+                    if not isinstance(key, str) or not key.isascii() or not key.isdigit() or not isinstance(value, str):
+                        raise ValueError('invalid destination mapping')
+                    account_id, code = int(key), value
+                if account_id == row.id or code.strip().upper() == row.code:
+                    raise ValueError('Main Safe is configured as an online payment destination.')
+    except (ValueError, KeyError, TypeError, OverflowError) as exc:
+        raise ValueError('Review configured online payment destinations before retirement.') from exc
+    from app.models.reception_payment import ReceptionPaymentObservation, ReceptionPaymentDecision
+    checks = (
+        (ReceptionPaymentObservation, or_(
+            ReceptionPaymentObservation.reported_destination_account_id == row.id,
+            ReceptionPaymentObservation.reported_destination_account_code == row.code,
+            ReceptionPaymentObservation.verified_receiving_account_id == row.id,
+            ReceptionPaymentObservation.verified_receiving_account_code == row.code)),
+        (ReceptionPaymentDecision, or_(ReceptionPaymentDecision.receiving_account_id == row.id,
+                                      ReceptionPaymentDecision.receiving_account_code == row.code)),
+        (MoneyTransaction, MoneyTransaction.financial_account_id == row.id),
+        (AccountTransfer, or_(AccountTransfer.from_account_id == row.id, AccountTransfer.to_account_id == row.id)),
+        (CashReconciliation, CashReconciliation.financial_account_id == row.id),
+        (CashflowTemplate, CashflowTemplate.default_account_id == row.id),
+        (EventPayment, EventPayment.financial_account_id == row.id),
+        (IntegrationReviewItem, IntegrationReviewItem.proposed_account_id == row.id),
+    )
+    if any(db.query(model.id).filter(condition).first() is not None for model, condition in checks):
+        raise ValueError('Main Safe has financial, reconciliation, template, or integration references. Review these before retirement.')
+
+
+def update_financial_account(db: Session, account_id: int, payload: FinancialAccountUpdate, *, actor=None):
+    row = _lock_financial_accounts(db, [account_id]).get(int(account_id))
     if not row:
         raise ValueError('Financial account not found.')
 
     data = payload.model_dump(exclude_unset=True)
     opening_changed = False
+    activation_changed = 'is_active' in data and data['is_active'] is not None and data['is_active'] != row.is_active
+    audit_main_safe = activation_changed and row.code == 'SAFE-MAIN'
+    if audit_main_safe:
+        if getattr(actor, 'role', None) != 'owner':
+            raise ValueError('Only the owner can retire or restore Main Safe.')
+        if set(data) != {'is_active'}:
+            raise ValueError('Retire or restore Main Safe separately from other account edits.')
+        if row.account_type != 'safe':
+            raise ValueError('Retirement requires the original Main Safe account.')
+        if not data['is_active']:
+            _ensure_unused_main_safe(db, row)
+        before_active = bool(row.is_active)
 
     if 'account_type' in data:
         next_type = _normalize(data.get('account_type'))
@@ -700,6 +808,10 @@ def update_financial_account(db: Session, account_id: int, payload: FinancialAcc
         setattr(row, key, value)
 
     db.add(row)
+    if audit_main_safe:
+        record_audit(db, entity_type='financial_account', entity_id=row.id,
+                     action='restore' if row.is_active else 'retire', user=actor,
+                     before={'is_active': before_active}, after={'is_active': bool(row.is_active)})
     db.commit()
 
     if opening_changed and 'current_balance' not in data:
@@ -941,8 +1053,9 @@ def _create_linked_record(
     return linked, (journal.id if journal else None)
 
 
-def create_money_transaction(db: Session, payload: MoneyTransactionCreate, username: str | None = None, *, commit: bool = True):
-    ensure_default_financial_accounts(db)
+def create_money_transaction(db: Session, payload: MoneyTransactionCreate, username: str | None = None, *, commit: bool = True, ensure_defaults: bool = True):
+    if ensure_defaults:
+        ensure_default_financial_accounts(db)
     external_source = (payload.external_source or '').strip() or None
     external_id = (payload.external_id or '').strip() or None
     if external_source and external_id:
@@ -975,6 +1088,7 @@ def create_money_transaction(db: Session, payload: MoneyTransactionCreate, usern
     )
     if not row_account:
         raise ValueError('financial_account_id not found.')
+    _require_active_account(row_account)
 
     # Composite cashflow mutations always lock in account -> subledger order.
     # This prevents event/AR/AP writers from taking the same rows in opposite
@@ -1154,6 +1268,9 @@ def update_money_transaction(db: Session, tx_id: int, payload: MoneyTransactionU
         raise ValueError('Cancelled money transaction cannot be edited.')
 
     data = payload.model_dump(exclude_unset=True)
+    target_account_id = int(data.get('financial_account_id', row.financial_account_id))
+    locked = _lock_financial_accounts(db, [row.financial_account_id, target_account_id])
+    _require_active_account(locked[target_account_id])
     _ensure_cash_day_open(db, row.financial_account_id, row.transaction_date, action='edit this transaction')
     old_status = _normalize_transaction_status(row.status)
     old_posting = _is_posting_status(old_status)
@@ -1288,6 +1405,7 @@ def approve_money_transaction(db: Session, tx_id: int, payload: CashflowActionPa
 
     _ensure_cash_day_open(db, row.financial_account_id, row.transaction_date, action='approve this transaction')
     if not _is_posting_status(row.status):
+        _require_active_account(_lock_financial_accounts(db, [row.financial_account_id])[row.financial_account_id])
         _apply_money_effect(db, row, allow_overdraw=True)
     row.status = 'approved'
     row.approved_by = username or row.approved_by
@@ -1445,6 +1563,8 @@ def create_transfer(db: Session, payload: AccountTransferCreate, username: str |
     to_account = account_by_id.get(int(payload.to_account_id))
     if not from_account or not to_account:
         raise ValueError('Invalid from_account_id or to_account_id.')
+    _require_active_account(from_account)
+    _require_active_account(to_account)
     if int(from_account.id) == int(to_account.id):
         raise ValueError('from_account_id and to_account_id cannot be the same.')
 
@@ -1552,6 +1672,12 @@ def update_transfer(db: Session, transfer_id: int, payload: AccountTransferUpdat
     if _normalize(row.status) == 'cancelled':
         raise ValueError('Cancelled transfer cannot be edited.')
 
+    data = payload.model_dump(exclude_unset=True)
+    from_id = int(data.get('from_account_id', row.from_account_id))
+    to_id = int(data.get('to_account_id', row.to_account_id))
+    locked = _lock_financial_accounts(db, [row.from_account_id, row.to_account_id, from_id, to_id])
+    _require_active_account(locked[from_id])
+    _require_active_account(locked[to_id])
     _ensure_cash_day_open(db, row.from_account_id, row.transfer_date, action='edit this transfer')
     _ensure_cash_day_open(db, row.to_account_id, row.transfer_date, action='edit this transfer')
     old_posting = _is_posting_status(row.status)
@@ -1564,7 +1690,6 @@ def update_transfer(db: Session, transfer_id: int, payload: AccountTransferUpdat
         db.add(old_from)
         db.add(old_to)
 
-    data = payload.model_dump(exclude_unset=True)
     if 'from_account_id' in data:
         from_account = db.get(FinancialAccount, int(data.get('from_account_id')))
         if not from_account:
@@ -1637,8 +1762,11 @@ def approve_transfer(db: Session, transfer_id: int, payload: CashflowActionPaylo
     _ensure_cash_day_open(db, row.from_account_id, row.transfer_date, action='approve this transfer')
     _ensure_cash_day_open(db, row.to_account_id, row.transfer_date, action='approve this transfer')
     if not _is_posting_status(row.status):
-        from_account = db.get(FinancialAccount, int(row.from_account_id))
-        to_account = db.get(FinancialAccount, int(row.to_account_id))
+        locked = _lock_financial_accounts(db, [row.from_account_id, row.to_account_id])
+        from_account = locked[row.from_account_id]
+        to_account = locked[row.to_account_id]
+        _require_active_account(from_account)
+        _require_active_account(to_account)
         if not from_account or not to_account:
             raise ValueError('from_account_id or to_account_id not found.')
         amount = float(row.amount or 0)
@@ -1857,9 +1985,8 @@ def ensure_reconciliation_editable(row: CashReconciliation):
 def create_cash_reconciliation(db: Session, payload: CashReconciliationCreate, username: str | None = None):
     ensure_default_financial_accounts(db)
 
-    account = db.get(FinancialAccount, int(payload.financial_account_id))
-    if not account:
-        raise ValueError('financial_account_id not found.')
+    account = _lock_financial_accounts(db, [payload.financial_account_id])[payload.financial_account_id]
+    _require_active_account(account)
 
     recon_date = _safe_date(payload.reconciliation_date)
     ensure_date_unlocked(db, recon_date, scope='bir', action='create cash reconciliation in locked period')
@@ -1970,9 +2097,8 @@ def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cas
     ensure_date_unlocked(db, recon_date, scope='bir', action='update cash reconciliation in locked period')
 
     account_id = int(payload.financial_account_id or row.financial_account_id)
-    account = db.get(FinancialAccount, account_id)
-    if not account:
-        raise ValueError('financial_account_id not found.')
+    account = _lock_financial_accounts(db, [account_id])[account_id]
+    _require_active_account(account)
 
     opening_balance, expected_in, expected_out, expected_closing = _account_day_expected_values(db, account_id, recon_date)
     actual_counted = _as_float(payload.actual_counted)
@@ -2505,6 +2631,8 @@ def reverse_payable_payment(db: Session, payable_id: int, transaction_id: int, p
 
 
 def create_template(db: Session, payload: CashflowTemplateCreate):
+    if payload.default_account_id is not None:
+        _require_active_account(_lock_financial_accounts(db, [payload.default_account_id])[payload.default_account_id])
     direction = _normalize(payload.direction)
     if direction not in {'in', 'out'}:
         raise ValueError('direction must be "in" or "out".')
@@ -2534,6 +2662,9 @@ def update_template(db: Session, template_id: int, payload: CashflowTemplateUpda
         raise ValueError('Template not found.')
 
     data = payload.model_dump(exclude_unset=True)
+    default_id = data.get('default_account_id', row.default_account_id)
+    if default_id is not None and ('default_account_id' in data or data.get('is_active', row.is_active)):
+        _require_active_account(_lock_financial_accounts(db, [default_id])[default_id])
     if 'direction' in data:
         direction = _normalize(data.get('direction'))
         if direction not in {'in', 'out'}:
@@ -2610,6 +2741,8 @@ def launch_template(db: Session, template_id: int, overrides: dict, username: st
 
 
 def _reconciliation_due(account: dict, target_date: str) -> bool:
+    if account.get('is_active') is False:
+        return False
     from datetime import date as _date
     mode = _normalize(account.get('reconciliation_mode') or ('daily' if account.get('requires_daily_reconciliation') else 'none'))
     if mode in {'none', 'manual', ''}:
