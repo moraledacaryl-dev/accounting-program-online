@@ -1,0 +1,127 @@
+from decimal import Decimal
+import json
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.api import api_router
+from app.api.deps import get_current_user
+from app.core.business_clock import business_today
+from app.db.database import Base,get_db
+from app.models.entities import User,TaxonomyNode,FinancialAccount,MoneyTransaction,ExternalEmployeeReference,AccountTransfer
+from app.services.daily_cash_lane import SOURCE
+
+PATH='/api/daily-cash-entry'
+
+@pytest.fixture
+def ctx(monkeypatch):
+    engine=create_engine('sqlite://',connect_args={'check_same_thread':False},poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        owner=User(id=1,username='fictional-owner',full_name='Fictional owner',role='owner',is_active=True,hashed_password='fixture')
+        staff=User(id=11,username='fictional-reception',full_name='Fictional receptionist',role='staff',is_active=True,hashed_password='fixture')
+        other=User(id=12,username='fictional-other',role='staff',is_active=True,hashed_password='fixture')
+        cash=FinancialAccount(id=21,code='FICT-POOL',name='Fictional pool',account_type='cash_drawer',currency='PHP',
+            is_active=True,requires_daily_reconciliation=True,requires_physical_count=True,current_balance=100,opening_balance=100)
+        vault=FinancialAccount(id=22,code='FICT-VAULT',name='Fictional vault',account_type='safe',currency='PHP',
+            is_active=True,requires_daily_reconciliation=True,requires_physical_count=True,current_balance=100,opening_balance=100)
+        cat=TaxonomyNode(id=31,module_slug='other_income',module_name='Other Income',category='Fictional pool admissions',
+            bucket='Daily admissions',item='Pool cash receipts',is_active=True)
+        ref=ExternalEmployeeReference(source_staff_id='101',external_source='hidden_oasis_staff_payroll',
+             employee_code='FICT101',active=True,department='Reception')
+        db.add_all([owner,staff,other,cash,vault,cat,ref]);db.commit()
+        scope={'accounts':{'pool_money':{'id':21,'code':'FICT-POOL','type':'cash_drawer'},
+                           'vault':{'id':22,'code':'FICT-VAULT','type':'safe'}},
+               'categories':{'pool_sales':{'id':31,'module':'other_income','category':'Fictional pool admissions',
+                    'bucket':'Daily admissions','item':'Pool cash receipts'}},
+               'staff':{'11':{'username':'fictional-reception','staff_id':'101','department':'Reception','accounts':{'pool_money':['pool_sales']}}},
+               'reviewers':{'1':'fictional-owner'}}
+        monkeypatch.setenv('ACCOUNTING_DAILY_CASH_ENTRY_SCOPE_JSON',json.dumps(scope))
+        monkeypatch.setenv('ACCOUNTING_DAILY_CASH_ENTRY_ENABLED','true')
+        app=FastAPI();app.include_router(api_router,prefix='/api')
+        state={'id':staff.id}
+        app.dependency_overrides[get_db]=lambda: db
+        app.dependency_overrides[get_current_user]=lambda: db.get(User,state['id'])
+        with TestClient(app) as client:
+            yield db,client,state,scope
+    engine.dispose()
+
+def h(uid):return {'X-Daily-Cash-Operator':str(uid)}
+
+def entry(**changes):return {'business_date':business_today(),'account':'pool_money','category':'pool_sales',
+     'receipt_no':'FICT-REC-1','amount':'450.00','note':'Three adult admissions','pool_adults':3,'pool_children':0,**changes}
+
+def test_default_off_scope_and_account_visibility(ctx,monkeypatch):
+    _,client,state,_=ctx
+    result=client.get(PATH+'/today',headers=h(11))
+    assert result.status_code==200,result.text
+    assert [a['key'] for a in result.json()['accounts']]==['pool_money']
+    assert 'balance' not in result.text.lower()
+    assert 'FICT-VAULT' not in result.text
+    assert client.get(PATH+'/today',headers=h(12)).status_code==409
+    state['id']=12
+    assert client.get(PATH+'/today',headers=h(12)).status_code==403
+    monkeypatch.setenv('ACCOUNTING_DAILY_CASH_ENTRY_ENABLED','false')
+    assert client.get(PATH+'/today',headers=h(12)).status_code==404
+
+def test_submission_pending_and_idempotent_with_independent_owner_review(ctx):
+    db,client,state,_=ctx
+    first=client.post(PATH+'/submit',json=entry(),headers=h(11))
+    assert first.status_code==200,first.text
+    assert first.json()['status']=='pending_approval'
+    same=client.post(PATH+'/submit',json=entry(),headers=h(11))
+    assert same.status_code==200 and same.json()['id']==first.json()['id']
+    assert client.post(PATH+'/submit',json=entry(amount='451.00'),headers=h(11)).status_code==409
+    row=db.get(MoneyTransaction,first.json()['id'])
+    assert row.external_source==SOURCE and row.journal_entry_id is None
+    assert row.category=='Fictional pool admissions' and row.created_by=='fictional-reception'
+    assert db.get(FinancialAccount,21).current_balance==100
+    assert len(db.execute(select(MoneyTransaction)).scalars().all())==1
+    proof={'decision':'approve','receipt_no':'FICT-REC-1','amount':'450.00','reason':'Original fictional receipt and cash checked'}
+    assert client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(11)).status_code==403
+    state['id']=1
+    queue=client.get(PATH+'/today',headers=h(1))
+    assert queue.status_code==200 and queue.json()['entries'][0]['id']==row.id
+    assert client.post(PATH+'/owner/'+str(row.id)+'/review',json={**proof,'amount':'400.00'},headers=h(1)).status_code==422
+    result=client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(1))
+    assert result.status_code==200,result.text
+    assert result.json()['status']=='approved'
+    db.refresh(row)
+    assert db.get(FinancialAccount,21).current_balance==550 and row.journal_entry_id is None
+    assert client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(1)).status_code==409
+    assert db.get(FinancialAccount,21).current_balance==550
+
+@pytest.mark.parametrize('changes,status',[({'account':'vault'},403),({'category':'room_sales'},403),
+    ({'category':'cafe_sales'},403),({'category':'cash_vault'},403),({'category':'reconcile'},403),
+    ({'amount':'0'},422),({'amount':'NaN'},422),({'receipt_no':''},422),({'business_date':'2000-01-01'},409),
+    ({'status':'posted'},422),({'financial_account_id':22},422),({'amount':'1.111'},422),({'pool_adults':None},422),({'pool_adults':0},422)])
+def test_reject_unassigned_or_invalid_entries(ctx,changes,status):
+    db,client,_,_=ctx
+    assert client.post(PATH+'/submit',json=entry(**changes),headers=h(11)).status_code==status
+    assert db.execute(select(MoneyTransaction)).scalars().all()==[]
+
+def test_mapping_drift_or_existing_receipt_fails_closed(ctx):
+    db,client,_,_=ctx
+    db.add(MoneyTransaction(transaction_date=business_today(),direction='in',financial_account_id=22,
+                            amount=450,reference_no='fict-rec-1',status='posted'))
+    db.commit()
+    assert client.post(PATH+'/submit',json=entry(),headers=h(11)).status_code==409
+    db.get(TaxonomyNode,31).is_active=False;db.commit()
+    assert client.get(PATH+'/today',headers=h(11)).status_code==503
+    db.get(TaxonomyNode,31).is_active=True
+    db.get(FinancialAccount,21).code='CHANGED';db.commit()
+    assert client.post(PATH+'/submit',json=entry(receipt_no='different'),headers=h(11)).status_code==503
+
+def test_generic_cashflow_cannot_bypass_pending_review(ctx):
+    db,client,state,_=ctx
+    row=client.post(PATH+'/submit',json=entry(),headers=h(11)).json()
+    assert row['status']=='pending_approval'
+    state['id']=1
+    assert client.post('/api/cashflow/transactions/'+str(row['id'])+'/approve',json={'reason':'bypass'}).status_code==409
+    assert client.delete('/api/cashflow/transactions/'+str(row['id'])).status_code==409
+    assert client.put('/api/cashflow/transactions/'+str(row['id']),json={'status':'posted'}).status_code==409
+    assert db.get(FinancialAccount,21).current_balance==100
+    assert db.get(MoneyTransaction,row['id']).status=='pending_approval'
