@@ -48,3 +48,16 @@ test('staff cannot see or call historical owner evidence',async({page})=>{
  await page.goto('/historical-cash-review');await expect(page.getByText('Owner access only.')).toBeVisible();
  expect(calls.some(p=>p.startsWith('/api/historical-cash-evidence/'))).toBe(false);
 });
+
+test('preview keeps advances, refunds and noncash apart from ordinary expenses',async({page})=>{
+ await page.route('**/api/**',route=>{
+  const p=new URL(route.request().url()).pathname;
+  if(p==='/api/auth/me')return route.fulfill({json:{id:1,role:'owner',username:'fixture-owner',permissions:['*']}});
+  return route.fulfill({json:{rows:[],total:0,ledger_state:'not_posted'}});
+ });
+ await page.goto('/historical-cash-review');
+ const one=(ref,movement,category,note)=>['BATCH',ref,'2025-01-01',movement,'Historical cash','Unknown',category,'125.00',note,'MISSING','Held; no posting','https://docs.google.com/spreadsheets/d/FICT/edit',''].join('\t');
+ await page.getByLabel('Historical source rows').fill([one('FICT-A','Expense OUT','Cash Advance','Salary advance'),one('FICT-B','Expense OUT','Refunds','Cancelled booking'),one('FICT-C','NONCASH — EXCLUDE','Discount','Already net'),one('FICT-D','Expense OUT','Sales (Pool)','Incorrect legacy type')].join('\n'));
+ await page.getByRole('button',{name:'Preview rows'}).click();
+ for(const kind of ['cash advance candidate','refund candidate','noncash discount','other hold'])await expect(page.getByText(kind+' · Historical cash')).toBeVisible();
+});

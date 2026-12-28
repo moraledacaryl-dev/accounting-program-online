@@ -16,7 +16,7 @@ class Source(BaseModel):
     model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
     source_ref:str=Field(min_length=3,max_length=120,pattern=r'^[A-Z0-9][A-Z0-9_.:-]+$')
     source_date:str=Field(min_length=1,max_length=100)
-    kind:Literal['expense_candidate','transfer_candidate','receipt_candidate','cash_advance_candidate','noncash_discount','other_hold']
+    kind:Literal['expense_candidate','transfer_candidate','receipt_candidate','cash_advance_candidate','refund_candidate','noncash_discount','other_hold']
     amount:Decimal|None=Field(default=None,ge=0,max_digits=16,decimal_places=2)
     source_account:str=Field(default='',max_length=200)
     destination:str=Field(default='',max_length=200)

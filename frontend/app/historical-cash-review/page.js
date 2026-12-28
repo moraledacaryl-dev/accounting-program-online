@@ -4,12 +4,14 @@ import {request,me} from '../../lib/api';
 import {useAppShell} from '../../components/app-shell/AppShellContext';
 import styles from '../daily-cash-entry/daily-cash.module.css';
 
-function kind(value){
- const s=value.toLowerCase();
- if(s.includes('noncash')||s.includes('discount'))return 'noncash_discount';
+function kind(value,category,note){
+ const s=value.toLowerCase(), c=category.toLowerCase(), n=note.toLowerCase(), combined=s+' '+c+' '+n;
+ if(s.includes('noncash')||c.includes('discount'))return 'noncash_discount';
  if(s.includes('transfer')||s.includes('remittance')||s.includes('custody'))return 'transfer_candidate';
+ if(combined.includes('refund')||combined.includes('cash back'))return 'refund_candidate';
+ if(combined.includes('cash advance')||combined.includes('salary advance'))return 'cash_advance_candidate';
+ if(s.includes('correction')||s.includes('owner review')||c.includes('reconcile')||c.includes('sales')||c.includes('other income')||c.includes('donations')||n.includes('discount'))return 'other_hold';
  if(s.includes('expense')||s.includes('money out'))return 'expense_candidate';
- if(s.includes('advance'))return 'cash_advance_candidate';
  if(s.includes('receipt'))return 'receipt_candidate';
  return 'other_hold';
 }
@@ -33,7 +35,7 @@ function parseStaging(input){
    if(r.length<12||r.length>13||!r[1]||!r[10]||!r[11])throw new Error('Each source row needs all 13 tab-separated columns, including its evidence and hold reason.');
    const amount=r[7]?.trim().replaceAll(',','').replace(/^₱/,'')||null;
    if(amount!==null&&!/^\d+(\.\d{1,2})?$/.test(amount))throw new Error('Use a positive source amount or leave unknown blank.');
-   return {source_ref:r[1].trim(),source_date:r[2]?.trim()||'Undated source — unresolved',kind:kind(r[3]||''),amount,
+   return {source_ref:r[1].trim(),source_date:r[2]?.trim()||'Undated source — unresolved',kind:kind(r[3]||'',r[6]||'',r[8]||''),amount,
      source_account:r[4]||'',destination:r[5]||'',source_category:r[6]||'',source_note:r[8]||'',
      hold_reason:r[10],source_link:r[11],other_source_link:r[12]||''};
  });
