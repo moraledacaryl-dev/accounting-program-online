@@ -25,6 +25,7 @@ def _configured_scope():
         os.getenv("ACCOUNTING_RECEPTION_CASH_KEY", ""),
         os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY", ""),
         os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
+        os.getenv("ACCOUNTING_PARENT_POOL_PAYMENTS_KEY", ""),
     )}
     # The official filter's day is the provider property's timezone. The V2
     # property response does not expose timezone; require an owner-verified
