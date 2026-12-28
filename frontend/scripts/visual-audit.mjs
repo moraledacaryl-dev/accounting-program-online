@@ -239,6 +239,77 @@ manifest.push({ name: 'reports-journal-evidence-fixture', route: '/reports', vie
 await page.unroute(mockJournalRoute);
 await page.unroute(mockJournalHistoryRoute);
 
+
+// Snapshot the newly scoped cash workspace at real desktop, effective 125%
+// desktop and tablet sizes. Each isolated context intercepts *all* API calls
+// with fictional evidence: no authentication, owner account, or transaction
+// from production is accessed and no mutation is sent to the backend.
+const cashScreens = [
+  ['desktop-100',1920,1080,1],
+  ['desktop-125',1536,864,1.25],
+  ['tablet',768,1024,1],
+];
+for (const [label,width,height,scale] of cashScreens) {
+  for (const role of ['staff','owner']) {
+    const local = await browser.newContext({viewport:{width,height},deviceScaleFactor:scale,reducedMotion:'reduce'});
+    const view = await local.newPage();
+    const errors=[];
+    view.on('pageerror',error=>errors.push(error.message));
+    const id=role==='owner'?1:11;
+    const sample={id:1,date:'2026-12-28',account:'pool_money',category:'pool_sales',
+      account_label:'Pool Money',category_label:'Sales (Pool)',type:'Intake',amount:'450.00',
+      receipt_no:'FIXTURE-POOL-001',note:'Fictional three adult admissions',
+      staff:'fictional-reception',pool_adults:3,pool_children:0,status:'pending_approval',
+      captured_at:'2026-12-28T09:00:00Z',reviewed_at:null};
+    try {
+      await local.route('**/api/**', async route => {
+        const request=route.request(), p=new URL(request.url()).pathname;
+        const headers={
+          'Access-Control-Allow-Origin':new URL(BASE).origin,
+          'Access-Control-Allow-Credentials':'true',
+          'Access-Control-Allow-Headers':'content-type,x-daily-cash-operator,x-csrf-token',
+          'Access-Control-Allow-Methods':'GET,OPTIONS',
+        };
+        if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});
+        if(request.method()!=='GET')return route.fulfill({status:405,headers,json:{detail:'Visual fixture is read-only'}});
+        if(p==='/api/auth/me')return route.fulfill({headers,json:{id,role,username:'fictional-'+role,full_name:role==='owner'?'Fictional Owner':'Fictional Reception',permissions:[]}});
+        if(p==='/api/daily-cash-entry/today') {
+          if(request.headers()['x-daily-cash-operator']!==String(id))return route.fulfill({status:409,headers,json:{detail:'Account changed.'}});
+          return route.fulfill({headers,json:role==='owner'
+            ? {mode:'owner',business_date:'2026-12-28',entries:[sample],history:[],categories:[]}
+            : {mode:'staff',business_date:'2026-12-28',
+                accounts:[{key:'pool_money',label:'Pool Money',categories:[{key:'pool_sales',label:'Sales (Pool)',type:'Intake'}]}],
+                entries:[sample],close_status:'Opening and closing counts held.',online_status:'Online payments use receipt evidence.',transfer_status:'Use the authorized transfer workflow.'}}); }
+        return route.fulfill({status:404,headers,json:{detail:'Not part of visual fixture'}});
+      });
+      await view.goto(BASE+'/daily-cash-entry',{waitUntil:'networkidle'});
+      if(role==='staff') {
+        await view.getByRole('heading',{name:'Record cash receipt'}).waitFor();
+        await view.getByLabel('Cash account').selectOption('pool_money');
+        await view.getByLabel('Category').selectOption('pool_sales');
+        await view.getByLabel('Receipt / voucher number').fill('FIXTURE-POOL-002');
+        await view.getByLabel('Cash received (PHP)').fill('450');
+        await view.getByLabel('Paid adults').fill('3');
+        await view.getByLabel('Paid children').fill('0');
+        await view.getByLabel('Short note').fill('Fictional three adult admissions');
+      } else {
+        await view.getByRole('heading',{name:'Pending confirmation'}).waitFor();
+        await view.getByRole('button',{name:'Review',exact:true}).click();
+        await view.getByLabel('Decision',{exact:true}).selectOption('approve');
+        for(const field of ['Actual receipt number','Actual amount (PHP)','Verified paid adults','Verified paid children']) {
+          if(await view.getByLabel(field).inputValue()!=='')throw new Error('Owner proof must start blank: '+field);
+        }
+      }
+      await view.evaluate(()=>document.activeElement?.blur());
+      if(!(await view.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)))throw new Error('Cash workspace horizontal overflow at '+label);
+      if(errors.length)throw new Error('Cash workspace browser error: '+errors.join('; '));
+      const file='daily-cash-'+role+'--'+label+'.png';
+      await view.screenshot({path:path.join(OUT,file),fullPage:true});
+      manifest.push({name:'daily-cash-'+role,route:'/daily-cash-entry',viewport:width+'x'+height+' @'+scale,file,status:'ok',state:true,title:await view.title(),fixture:true});
+    } finally { await local.close(); }
+  }
+}
+
 // Chromium emits a generic console error for expected 401 /auth/me probes on
 // the public login screen. Match those known responses 1:1, and fail the audit
 // on every other error instead of quietly passing.
