@@ -41,8 +41,38 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+PARENT_INVENTORY_PATHS = ("/inventory/rooms/unitBookings", "/inventory/rooms/availability", "/inventory/rooms/calendar")
+
+
+def _validate_parent_inventory_params(path, params):
+    # Only exact currently requested business night and one approved property.
+    # Explicit room IDs and no redirects, overrides, pricing, multiple dates
+    # or arbitrary query parameters. This is an operator-only probe.
+    try:
+        values = {}
+        for key, value in params:
+            values.setdefault(key, []).append(value)
+        fields = {"propertyId", "roomId", "startDate", "endDate", "page"}
+        if path == "/inventory/rooms/calendar":
+            fields |= {"includeNumAvail", "includeOverride"}
+            if values.get("includeNumAvail") != ["true"] or values.get("includeOverride") != ["true"]:
+                raise ScheduleUnavailable()
+        if set(values) != fields or values["propertyId"] != ["253718"] or values["page"] != [1]:
+            raise ScheduleUnavailable()
+        ids = values["roomId"]
+        today = _now().astimezone(PROPERTY_TZ).date().isoformat()
+        if (not 1 <= len(ids) <= 512 or len(set(ids)) != len(ids)
+                or not all(isinstance(x,str) and re.fullmatch(r"[1-9][0-9]{0,19}",x) for x in ids)
+                or values["startDate"] != [today] or values["endDate"] != [today]):
+            raise ScheduleUnavailable()
+    except (TypeError, ValueError, KeyError):
+        raise ScheduleUnavailable() from None
+
+
 def _get(path, token, params, deadline):
-    if path not in ("/authentication/details", "/bookings", "/properties"):
+    if path in PARENT_INVENTORY_PATHS:
+        _validate_parent_inventory_params(path, params)
+    elif path not in ("/authentication/details", "/bookings", "/properties"):
         raise ScheduleUnavailable()
     if path == "/properties":
         # Catalog verification must never read multiple or unscoped properties,
@@ -158,6 +188,9 @@ class _Booking:
     departure: date
     status: str
     sub_status: str
+    # Optional exact source assignment for separately gated room inventory.
+    unit_id: int | None = None
+    room_qty: int | None = None
 
     @property
     def is_scheduled(self):
@@ -211,7 +244,11 @@ def _safe_booking(value, property_id, day):
         if len(members) < 2:
             raise ScheduleUnavailable()
         group_reported = True
-    return _Booking(identity, room, master, members, group_reported, arrival, departure, status, sub_status)
+    unit = value.get("unitId")
+    qty = value.get("roomQty")
+    return _Booking(identity, room, master, members, group_reported, arrival, departure, status, sub_status,
+                    unit if type(unit) is int and unit > 0 else None,
+                    qty if type(qty) is int and qty > 0 else None)
 
 
 def _read_pages(token, property_id, day, deadline):
