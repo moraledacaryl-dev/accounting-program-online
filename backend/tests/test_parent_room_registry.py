@@ -39,6 +39,7 @@ def test_parent_registry_old_cache_subset_complete_new_proof_and_no_guest_fields
         db.commit()
         monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED","true")
         cache = db.query(SystemSetting).filter_by(key=catalog.CACHE_KEY).one()
+        assert read_parent_registry(db,PROPERTY,now=now,service_key=cfg["access_token"]) is None
         complete = read_parent_registry(db,PROPERTY,now=now)
         assert complete["coverage"] == "complete_verified_room_registry"
         assert complete["physical_room_count"] == 3
@@ -68,6 +69,9 @@ def test_parent_registry_old_cache_subset_complete_new_proof_and_no_guest_fields
             assert client.get(PATH).status_code == 401
             assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY}).status_code == 200
             assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY,"X-Forwarded-For":"1.2.3.4"}).status_code == 404
+            monkeypatch.setenv("ACCOUNTING_POOL_RECEIPTS_KEY",KEY)
+            assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY}).status_code == 503
+            monkeypatch.delenv("ACCOUNTING_POOL_RECEIPTS_KEY")
             monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY",KEY)
             assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY}).status_code == 503
         assert db.query(Room).count() == 4

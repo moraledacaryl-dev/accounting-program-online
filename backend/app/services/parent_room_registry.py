@@ -16,13 +16,15 @@ def _label(value):
     return value if value and len(value) <= 100 and value.isprintable() else None
 
 
-def read_parent_registry(db, prop, *, now=None):
+def read_parent_registry(db, prop, *, now=None, service_key=None):
     now = now or datetime.now(timezone.utc)
     if not catalog.enabled():
         return None
     config = load_beds24_settings(db)
     if config.get("enabled") is not True:
         return None
+    if service_key and service_key in (config.get("access_token"), config.get("refresh_token")):
+        return None  # never authorize the registry with an existing provider credential
     row = db.query(SystemSetting.value_json).filter(SystemSetting.key == catalog.CACHE_KEY).one_or_none()
     if row is None:
         return None

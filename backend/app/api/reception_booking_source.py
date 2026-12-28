@@ -337,6 +337,9 @@ def _parent_registry_scope():
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", ""),
         os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
         os.getenv("ACCOUNTING_POOL_RECEIPT_EVIDENCE_KEY", ""),
+        os.getenv("ACCOUNTING_POOL_RECEIPTS_KEY", ""),
+        os.getenv("ACCOUNTING_POOL_REGISTER_KEY", ""),
+        os.getenv("RECEPTION_ACCOUNTING_POOL_RECEIPTS_KEY", ""),
     )}
     if (os.getenv("ACCOUNTING_PARENT_ROOM_REGISTRY_ENABLED") != "true"
             or os.getenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED") != "true"
@@ -357,5 +360,5 @@ def parent_room_registry(x_parent_room_registry_key: str | None = Header(None), 
     key, prop = scope
     if not x_parent_room_registry_key or not x_parent_room_registry_key.isascii() or not hmac.compare_digest(key, x_parent_room_registry_key):
         return _reply(401, {"detail": "Invalid service credential"})
-    data = read_parent_registry(db, prop)
+    data = read_parent_registry(db, prop, service_key=key)
     return _reply(200, data) if data else _reply(503, {"detail": "Verified room registry is unavailable"})
