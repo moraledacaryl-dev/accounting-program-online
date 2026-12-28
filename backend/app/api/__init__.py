@@ -120,3 +120,6 @@ api_router.include_router(reception_transactions_router, prefix="/reception-tran
 
 from app.api.daily_cash_entry import router as daily_cash_entry_router
 api_router.include_router(daily_cash_entry_router, prefix='/daily-cash-entry', tags=['daily-cash-entry'])
+
+from app.api.reception_payment_observations import router as reception_payment_observations_router
+api_router.include_router(reception_payment_observations_router, prefix='/reception-payment-observations', tags=['reception-payment-evidence'])
