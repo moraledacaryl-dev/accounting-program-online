@@ -15,7 +15,7 @@ router=APIRouter()
 
 def configured_key():
     key=os.getenv('ACCOUNTING_POS_BREAKFAST_KEY','').strip()
-    existing={settings.integration_receive_secret,settings.secret_key,getattr(settings,'accounting_staff_purchase_key',None)}
+    existing={str(value or '').strip() for value in (settings.integration_receive_secret,settings.secret_key,getattr(settings,'accounting_staff_purchase_key',None),os.getenv('ACCOUNTING_PARENT_POOL_PAYMENTS_KEY',''))}
     return key if len(key)>=32 and not looks_like_placeholder_secret(key) and key not in existing else None
 
 def require_service_key(x_breakfast_service_key: str|None=Header(default=None,alias='X-Breakfast-Service-Key')):

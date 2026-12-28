@@ -3,11 +3,12 @@ import json,os,re
 from datetime import datetime,timezone
 from decimal import Decimal
 from uuid import UUID
-from pydantic import BaseModel,ConfigDict,Field,field_validator
+from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator
 from sqlalchemy import select,or_
 from sqlalchemy.exc import IntegrityError
 from app.models.cash_custody import CashCustodyObservation as Observation
 from app.core.business_clock import business_today
+from app.schemas.cashflow import PHP_DENOMINATIONS, PieceCount
 from app.services import daily_cash_lane as shared
 
 def scope():
@@ -44,6 +45,17 @@ class Actual(BaseModel):
     business_date:str
     amount:Decimal=Field(ge=0,le=Decimal('9999999.99'),decimal_places=2)
     note:str=Field(min_length=1,max_length=400)
+    denomination_counts:dict[str,PieceCount]|None=None
+    @model_validator(mode='after')
+    def validate_denomination_total(self):
+        counts=self.denomination_counts
+        if counts is None:return self
+        if not counts or set(counts)-PHP_DENOMINATIONS.keys():
+            raise ValueError('Enter known denomination counts.')
+        total=sum(PHP_DENOMINATIONS[k][0]*n for k,n in counts.items())
+        if Decimal(total)/100!=self.amount:
+            raise ValueError('Counted amount must equal the denomination total.')
+        return self
     @field_validator('note')
     @classmethod
     def note_text(cls,v):
@@ -66,6 +78,7 @@ def status(r):return 'Open' if r.closed_at is None else ('Verified' if r.review_
 def project(r,owner=False):
     result={'id':r.id,'account':r.account_key,'label':shared.ACCOUNTS[r.account_key],'business_date':r.business_date,
         'opening':format(r.opening_amount,'.2f'),'opened_at':r.opened_at,'closing':format(r.closing_amount,'.2f') if r.closing_amount is not None else None,
+        'opening_denominations':r.opening_denominations,'closing_denominations':r.closing_denominations,
         'closed_at':r.closed_at,'closing_business_date':r.closing_business_date,'closing_note':r.closing_note,'status':status(r)}
     if owner:
         result.update(actor=r.actor_username,staff_id=r.staff_id,opening_note=r.opening_note,reviewed_at=r.reviewed_at,
@@ -102,18 +115,19 @@ def today(db,config,user):
 
 def open_box(db,config,user,payload):
     grant,account=assigned(db,config,user,payload.account,lock=True)
+    if payload.denomination_counts is not None and account.currency!='PHP':shared.fail(422,'Philippine denominations require a PHP cash box.')
     captured=now();day=business_today(captured)
     old=db.execute(select(Observation).where(Observation.actor_id==user.id,Observation.request_key==str(payload.request_key))).scalar_one_or_none()
     if old:
         verify_snapshot(old,account,payload.account)
-        if (old.actor_username,old.staff_id,old.business_date,old.opening_amount,old.opening_note)!=(user.username,grant['staff_id'],payload.business_date,payload.amount,payload.note):shared.fail(409,'Count request changed.')
+        if (old.actor_username,old.staff_id,old.business_date,old.opening_amount,old.opening_note,old.opening_denominations)!=(user.username,grant['staff_id'],payload.business_date,payload.amount,payload.note,payload.denomination_counts):shared.fail(409,'Count request changed.')
         return project(old)
     if payload.business_date!=day: shared.fail(409,'Business date changed. Refresh.')
     if db.execute(select(Observation.id).where(Observation.active_account_id==account.id)).scalar_one_or_none() is not None:
         shared.fail(409,'Cash box is already open. Complete its closing count first.')
     row=Observation(account_id=account.id,account_key=payload.account,account_code=account.code,active_account_id=account.id,
         actor_id=user.id,actor_username=user.username,staff_id=grant['staff_id'],request_key=str(payload.request_key),
-        business_date=day,opening_amount=payload.amount,opening_note=payload.note,opened_at=stamp(captured))
+        business_date=day,opening_amount=payload.amount,opening_note=payload.note,opening_denominations=payload.denomination_counts,opened_at=stamp(captured))
     try:
         db.add(row);db.flush();result=project(row);db.commit();return result
     except IntegrityError:
@@ -124,12 +138,13 @@ def close_box(db,config,user,ident,payload):
     row=db.execute(select(Observation).where(Observation.id==ident,Observation.actor_id==user.id).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
     if not row or (row.actor_username,row.staff_id)!=(user.username,grant['staff_id']):shared.fail(404,'Count not found.')
     _,account=assigned(db,config,user,row.account_key,lock=True);verify_snapshot(row,account,row.account_key)
+    if payload.denomination_counts is not None and account.currency!='PHP':shared.fail(422,'Philippine denominations require a PHP cash box.')
     if row.closed_at:
-        if (row.closing_amount,row.closing_note,row.closing_business_date)==(payload.amount,payload.note,payload.business_date):return project(row)
+        if (row.closing_amount,row.closing_note,row.closing_business_date,row.closing_denominations)==(payload.amount,payload.note,payload.business_date,payload.denomination_counts):return project(row)
         shared.fail(409,'Closing count is already recorded.')
     captured=now();day=business_today(captured)
     if payload.business_date!=day:shared.fail(409,'Business date changed. Refresh.')
-    row.closing_amount=payload.amount;row.closing_note=payload.note;row.closed_at=stamp(captured);row.closing_business_date=day;row.active_account_id=None
+    row.closing_amount=payload.amount;row.closing_note=payload.note;row.closing_denominations=payload.denomination_counts;row.closed_at=stamp(captured);row.closing_business_date=day;row.active_account_id=None
     result=project(row);db.commit();return result
 
 def review(db,config,user,ident,payload):

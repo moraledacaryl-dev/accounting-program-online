@@ -41,6 +41,7 @@ def configured_scope(flag: str = "ACCOUNTING_RECEPTION_CASH_ENABLED"):
         os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY", ""),
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY", ""),
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", ""),
+        os.getenv("ACCOUNTING_PARENT_POOL_PAYMENTS_KEY", ""),
     )}
     if (os.getenv(flag) != "true" or len(key) < 32 or not key.isascii() or
             not key.isprintable() or looks_like_placeholder_secret(key) or key in existing or

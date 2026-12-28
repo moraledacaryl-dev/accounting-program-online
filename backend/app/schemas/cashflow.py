@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from decimal import Decimal
+from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -152,6 +153,26 @@ class CashCountLineInput(BaseModel):
     sort_order: int = 0
 
 
+# Centavos, with separate identities for the circulating P20 bill and coin.
+PHP_DENOMINATIONS = {
+    'bill_1000': (100000, 'PHP denomination: 1000 bill'),
+    'bill_500': (50000, 'PHP denomination: 500 bill'),
+    'bill_200': (20000, 'PHP denomination: 200 bill'),
+    'bill_100': (10000, 'PHP denomination: 100 bill'),
+    'bill_50': (5000, 'PHP denomination: 50 bill'),
+    'bill_20': (2000, 'PHP denomination: 20 bill'),
+    'coin_20': (2000, 'PHP denomination: 20 coin'),
+    'coin_10': (1000, 'PHP denomination: 10 coin'),
+    'coin_5': (500, 'PHP denomination: 5 coin'),
+    'coin_1': (100, 'PHP denomination: 1 coin'),
+    'coin_025': (25, 'PHP denomination: 25 centavo'),
+    'coin_010': (10, 'PHP denomination: 10 centavo'),
+    'coin_005': (5, 'PHP denomination: 5 centavo'),
+    'coin_001': (1, 'PHP denomination: 1 centavo'),
+}
+PieceCount = Annotated[int, Field(strict=True, ge=0, le=999999)]
+
+
 class CashReconciliationCreate(BaseModel):
     financial_account_id: int
     reconciliation_date: str
@@ -161,6 +182,42 @@ class CashReconciliationCreate(BaseModel):
     counted_by: str | None = None
     notes: str | None = None
     lines: list[CashCountLineInput] = Field(default_factory=list)
+    denomination_counts: dict[str, PieceCount] | None = None
+
+    @model_validator(mode='after')
+    def validate_denomination_counts(self):
+        if self.denomination_counts is None:
+            if any(line.line_label.startswith('PHP denomination:') for line in self.lines):
+                raise ValueError('Submit denomination piece counts instead of denomination lines.')
+            return self
+        if not self.denomination_counts:
+            raise ValueError('Enter at least one denomination count, including zero if empty.')
+        if set(self.denomination_counts) - PHP_DENOMINATIONS.keys():
+            raise ValueError('Unknown Philippine denomination.')
+        if self.lines:
+            raise ValueError('Denomination lines are generated from the piece counts.')
+        total_centavos = sum(PHP_DENOMINATIONS[key][0] * pieces
+                             for key, pieces in self.denomination_counts.items())
+        if Decimal(str(self.actual_counted)) != Decimal(total_centavos) / 100:
+            raise ValueError('Counted amount must equal the denomination total.')
+        self.lines = [
+            CashCountLineInput(line_label=label, amount=centavos * self.denomination_counts[key] / 100,
+                               notes=f'Pieces: {self.denomination_counts[key]}', sort_order=index)
+            for index, (key, (centavos, label)) in enumerate(PHP_DENOMINATIONS.items())
+            if key in self.denomination_counts
+        ]
+        # Actor attribution must be taken from the existing authenticated service context.
+        self.counted_by = None
+        return self
+
+    def validate_denomination_account(self, account):
+        if self.denomination_counts is not None and (
+            not account.is_active or not account.requires_physical_count
+            or account.account_type not in {'cash_drawer', 'petty_cash', 'safe'}
+            or account.currency != 'PHP'
+        ):
+            raise ValueError('Denominations require an active physical PHP cash account.')
+
 
 
 class ReceivableCreate(BusinessDateDefaults):

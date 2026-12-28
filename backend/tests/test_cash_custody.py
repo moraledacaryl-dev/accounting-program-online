@@ -99,3 +99,35 @@ def test_zero_and_default_off_identity_change(ctx,monkeypatch):
     assert client.get(P+'/today',headers=h(11)).status_code==503
     monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_ENABLED','false')
     assert client.get(P+'/today',headers=h(11)).status_code==404
+
+
+def test_opening_closing_denomination_evidence_and_retry(ctx):
+    db,client,state,_=ctx
+    values={'bill_100':1,'coin_025':1,'coin_001':2}
+    p=opening(amount='100.27',denomination_counts=values)
+    first=client.post(P+'/open',headers=h(11),json=p)
+    assert first.status_code==200,first.text
+    rid=first.json()['id']
+    assert first.json()['opening_denominations']==values
+    assert client.post(P+'/open',headers=h(11),json=p).json()['id']==rid
+    same_value={'bill_50':2,'coin_025':1,'coin_001':2}
+    assert client.post(P+'/open',headers=h(11),json={**p,'denomination_counts':same_value}).status_code==409
+    assert client.post(P+f'/{rid}/close',headers=h(11),json=closing(amount='20',denomination_counts={'bill_20':2})).status_code==422
+    q=closing(amount='20.05',denomination_counts={'bill_20':1,'coin_005':1})
+    result=client.post(P+f'/{rid}/close',headers=h(11),json=q)
+    assert result.status_code==200,result.text
+    assert result.json()['closing_denominations']==q['denomination_counts']
+    assert client.post(P+f'/{rid}/close',headers=h(11),json={**q,'denomination_counts':{'coin_20':1,'coin_005':1}}).status_code==409
+    state['id']=1
+    review=client.post(P+f'/{rid}/review',headers=h(1),json={'decision':'verified','opening':'100.27','closing':'20.05','reason':'Independent physical check'})
+    assert review.status_code==200,review.text
+    assert review.json()['opening_denominations']==values
+    assert db.get(CashCustodyObservation,rid).closing_denominations==q['denomination_counts']
+    assert db.query(MoneyTransaction).count()==db.query(AccountTransfer).count()==db.query(CashReconciliation).count()==0
+
+
+@pytest.mark.parametrize('counts',[{'bill_100':-1},{'bill_100':1.5},{'bill_100':'1'},{'bill_100':True},{'unknown':1},{}])
+def test_invalid_denomination_counts(ctx,counts):
+    db,client,_,_=ctx
+    assert client.post(P+'/open',headers=h(11),json=opening(denomination_counts=counts)).status_code==422
+    assert db.query(CashCustodyObservation).count()==0
