@@ -126,3 +126,6 @@ api_router.include_router(reception_payment_observations_router, prefix='/recept
 
 from app.api.cash_custody import router as cash_custody_router
 api_router.include_router(cash_custody_router,prefix='/cash-custody',tags=['cash-custody'])
+
+from app.api.pool_cash_certification import router as pool_cash_certification_router
+api_router.include_router(pool_cash_certification_router,prefix='/pool-cash-certification',tags=['pool-cash-proof'])
