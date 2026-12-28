@@ -1,6 +1,9 @@
 """Named owner register certification and independently protected direct source GET."""
 import hmac,os
+import re
+from contextlib import contextmanager
 from datetime import date
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter,Depends,Header,Response,HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -41,16 +44,29 @@ def document(certificate_id:int,db:Session=Depends(get_db),user=Depends(get_curr
         'Cache-Control':'private, no-store','Content-Disposition':f'attachment; filename="pool-register-{certificate_id}.{suffix}"',
         'X-Content-Type-Options':'nosniff'})
 
-def _authorized_key():
+def _authorized_key(setting="ACCOUNTING_POOL_RECEIPTS_KEY", *, excluded_keys=()):
     from app.core.settings import settings,looks_like_placeholder_secret
-    key=os.getenv('ACCOUNTING_POOL_RECEIPTS_KEY','').strip()
+    key=os.getenv(setting,'').strip()
     other={str(getattr(settings,k,'') or '').strip() for k in ('secret_key','integration_receive_secret','integration_secret','integration_api_key','integration_password','operations_integration_key','accounting_staff_purchase_key')}
     other.update(os.getenv(k,'').strip() for k in ('ACCOUNTING_RECEPTION_CASH_KEY','ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY',
        'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY','ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN','ACCOUNTING_POS_BREAKFAST_KEY',
        'ACCOUNTING_POOL_REGISTER_KEY','RECEPTION_ACCOUNTING_POOL_RECEIPTS_KEY'))
+    other.update(os.getenv(name, '').strip() for name in excluded_keys)
     if not (32<=len(key)<=256 and key.isascii() and key.isprintable() and not looks_like_placeholder_secret(key) and key not in other):
         raise ValueError('Unavailable source credential')
     return key
+
+@contextmanager
+def _read_only_proof(db):
+    # Revalidate the register and all its proofs in one consistent snapshot.
+    if db.get_bind().dialect.name == 'postgresql':
+        if db.in_transaction():
+            raise ValueError('Pool proof requires a fresh transaction')
+        connection = db.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        connection.exec_driver_sql('SET TRANSACTION READ ONLY')
+    with db.no_autoflush:
+        yield
+
 
 @private_router.get('/pool-receipts/{business_date}',include_in_schema=False)
 def source(business_date:date,db:Session=Depends(get_db),x_pool_receipts_key:str|None=Header(default=None)):
@@ -59,16 +75,67 @@ def source(business_date:date,db:Session=Depends(get_db),x_pool_receipts_key:str
     try:
         key=_authorized_key()
         if not x_pool_receipts_key or not x_pool_receipts_key.isascii() or not hmac.compare_digest(key,x_pool_receipts_key):return unavailable(401)
-        # Use one read-only, repeatable source snapshot for the entire proof
-        # revalidation. The direct peer/key dependencies do not access DB.
-        if db.get_bind().dialect.name=='postgresql':
-            if db.in_transaction():return unavailable(503)
-            conn=db.connection(execution_options={'isolation_level':'REPEATABLE READ'})
-            conn.exec_driver_sql('SET TRANSACTION READ ONLY')
-        with db.no_autoflush:
+        with _read_only_proof(db):
             payload=service.receipt_projection(db,business_date)
         body=JSONResponse(payload,headers={'Cache-Control':'private, no-store'})
         if len(body.body)>524288:return unavailable(503)
         return body
     except (HTTPException,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SQLAlchemyError):
         return unavailable(503)
+
+
+PROPERTY = '253718'
+MANILA = ZoneInfo('Asia/Manila')
+
+
+def _parent_pool_unavailable(status):
+    return JSONResponse(
+        {'detail': 'Pool totals unavailable'}, status_code=status,
+        headers={'Cache-Control': 'private, no-store'},
+    )
+
+
+@private_router.get('/parent-pool-payments', include_in_schema=False)
+def parent_pool_payments(
+    db: Session = Depends(get_db),
+    x_parent_pool_payments_key: str | None = Header(default=None),
+):
+    if os.getenv('ACCOUNTING_PARENT_POOL_PAYMENTS_ENABLED') != 'true' or not service.enabled():
+        return _parent_pool_unavailable(404)
+    mapping = os.getenv('ACCOUNTING_PARENT_POOL_MAPPING_REVISION', '')
+    if (os.getenv('ACCOUNTING_PARENT_POOL_PROPERTY_ID') != PROPERTY
+            or not re.fullmatch(r'[0-9a-f]{64}', mapping)):
+        return _parent_pool_unavailable(503)
+    try:
+        key = _authorized_key('ACCOUNTING_PARENT_POOL_PAYMENTS_KEY', excluded_keys=(
+            'ACCOUNTING_POOL_RECEIPTS_KEY', 'ACCOUNTING_PARENT_ROOM_REGISTRY_KEY',
+            'PARENT_RESORT_OVERVIEW_ROOM_REGISTRY_KEY', 'ACCOUNTING_POOL_RECEIPT_EVIDENCE_KEY',
+        ))
+        if (not x_parent_pool_payments_key or not x_parent_pool_payments_key.isascii()
+                or not hmac.compare_digest(key, x_parent_pool_payments_key)):
+            return _parent_pool_unavailable(401)
+        if not re.fullmatch(r'[!-~]{32,256}', key) or len(set(key)) < 12:
+            return _parent_pool_unavailable(503)
+        day = service.now().astimezone(MANILA).date()
+        with _read_only_proof(db):
+            source = service.verified(db, day)
+        observed = service.now()
+        if (source['business_date'] != day.isoformat() or observed.astimezone(MANILA).date() != day
+                or source['mapping_revision'] != mapping):
+            return _parent_pool_unavailable(503)
+        # The original register proves coverage for all tenders, including
+        # excluded bank transfers. Only cash and GCash aggregates leave here.
+        totals = {
+            method: {field: source['totals'][method][field] for field in ('centavos', 'adults', 'children')}
+            for method in ('cash', 'gcash')
+        }
+        return JSONResponse({
+            'property_id': PROPERTY,
+            'business_date': day.isoformat(),
+            'observed_at': observed.isoformat(),
+            'coverage': 'complete_pool_receipt_evidence',
+            'currency': 'PHP',
+            **totals,
+        }, headers={'Cache-Control': 'private, no-store'})
+    except (HTTPException, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, SQLAlchemyError):
+        return _parent_pool_unavailable(503)
