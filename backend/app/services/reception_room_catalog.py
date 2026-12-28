@@ -197,7 +197,10 @@ def project_catalog(payload, prop, config, active_room_ids, *, virtual_rooms=(),
         raise CatalogUnavailable("No explicit singleton mappings certified")
     return {"version": 1, "property_id": prop, "verified_at": now.isoformat(),
             "map_fingerprint": _fingerprint(config, prop), "rooms": evidence,
-            "catalog_fingerprint": _catalog_fingerprint(prop, by_room, deps)}
+            "catalog_fingerprint": _catalog_fingerprint(prop, by_room, deps),
+            # Parent registry readers may claim a complete total only when
+            # every product in the official complete property response is certified.
+            "source_product_count": len(by_room)}
 
 
 def _parse_cache(value, prop, config, now):

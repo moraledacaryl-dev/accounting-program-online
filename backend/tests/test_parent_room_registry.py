@@ -1,0 +1,74 @@
+"""Fictional protected room proof and separate read-only service."""
+from datetime import datetime, timedelta, timezone
+import json
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.api import api_router
+from app.db.database import Base, get_db
+from app.models.entities import Room, SystemSetting
+from app.services import reception_room_catalog as catalog
+from app.services.parent_room_registry import read_parent_registry
+from test_reception_room_catalog import product, response, config, PROPERTY
+
+KEY = "fictional-parent-registry-key-37j9cz91x8p7m"
+PATH = "/api/integrations/reception/parent-room-registry"
+
+
+def test_parent_registry_old_cache_subset_complete_new_proof_and_no_guest_fields(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread":False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    now = datetime.now(timezone.utc)
+    cfg = config({"11":101,"12":102,"13":103,"14":104})
+    evidence = catalog.project_catalog(response(
+        product(11), product(12,deps=(13,14),logic="allRoomsAvailable"),
+        product(13,deps=(12,14),logic="allRoomsAvailable"),
+        product(14,deps=(12,13),logic="allRoomsAvailable")),
+        PROPERTY,cfg,{101,102,103,104},virtual_rooms=("14",),dependency_physical_rooms=("12","13"),now=now)
+    with Session(engine) as db:
+        db.add_all([Room(id=101,room_no="101",name="Fictional room A",is_active=True),
+                    Room(id=102,room_no="102",name="Fictional room B",is_active=True),
+                    Room(id=103,room_no="103",name="Fictional room C",is_active=True),
+                    Room(id=104,room_no="104",name="Fictional combined",is_active=True),
+                    SystemSetting(key="integrations",value_json=json.dumps({"beds24":cfg})),
+                    SystemSetting(key=catalog.CACHE_KEY,value_json=json.dumps(evidence))])
+        db.commit()
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED","true")
+        cache = db.query(SystemSetting).filter_by(key=catalog.CACHE_KEY).one()
+        complete = read_parent_registry(db,PROPERTY,now=now)
+        assert complete["coverage"] == "complete_verified_room_registry"
+        assert complete["physical_room_count"] == 3
+        assert complete["room_names"] == ["Fictional room A","Fictional room B","Fictional room C"]
+        assert set(complete) == {"coverage","property_id","business_date","observed_at","catalog_verified_at","physical_room_count","room_names"}
+        old = {**evidence}
+        old.pop("source_product_count")
+        cache.value_json = json.dumps(old);db.commit()
+        subset = read_parent_registry(db,PROPERTY,now=now)
+        assert subset["coverage"] == "verified_mapped_room_subset"
+        assert subset["physical_room_count"] == 3
+        assert "combined" not in str(subset)
+        assert read_parent_registry(db,PROPERTY,now=now+timedelta(hours=24)) is None
+        assert read_parent_registry(db,"999",now=now) is None
+        cache.value_json = json.dumps({**evidence,"invalidated_at":now.isoformat()});db.commit()
+        assert read_parent_registry(db,PROPERTY,now=now) is None
+        cache.value_json = json.dumps(evidence);db.get(Room,103).is_active=False;db.commit()
+        inactive = read_parent_registry(db,PROPERTY,now=now)
+        assert inactive["coverage"] == "verified_mapped_room_subset" and inactive["physical_room_count"] == 2
+        monkeypatch.setenv("ACCOUNTING_PARENT_ROOM_REGISTRY_ENABLED","true")
+        monkeypatch.setenv("ACCOUNTING_PARENT_ROOM_REGISTRY_PROPERTY_ID",PROPERTY)
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID",PROPERTY)
+        monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED","true")
+        monkeypatch.setenv("ACCOUNTING_PARENT_ROOM_REGISTRY_KEY",KEY)
+        app=FastAPI();app.include_router(api_router,prefix="/api");app.dependency_overrides[get_db]=lambda:db
+        with TestClient(app,client=("127.0.0.1",50000)) as client:
+            assert client.get(PATH).status_code == 401
+            assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY}).status_code == 200
+            assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY,"X-Forwarded-For":"1.2.3.4"}).status_code == 404
+            monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY",KEY)
+            assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY}).status_code == 503
+        assert db.query(Room).count() == 4
+    engine.dispose()
