@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.api import api_router
 from app.db.database import Base, get_db
-from app.models.entities import Room, SystemSetting
+from app.models.entities import Room, SystemSetting, Booking, Beds24BookingMap
 from app.services import reception_room_catalog as catalog
 from app.services.parent_room_registry import read_parent_registry
 from test_reception_room_catalog import product, response, config, PROPERTY
@@ -75,4 +75,55 @@ def test_parent_registry_old_cache_subset_complete_new_proof_and_no_guest_fields
             monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY",KEY)
             assert client.get(PATH,headers={"X-Parent-Room-Registry-Key":KEY}).status_code == 503
         assert db.query(Room).count() == 4
+    engine.dispose()
+
+
+def test_booked_physical_subset_combination_dedup_stale_cancelled_and_unknown(monkeypatch):
+    from zoneinfo import ZoneInfo
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    cfg = config({"11":101,"12":102,"13":103,"14":104})
+    evidence = catalog.project_catalog(response(
+        product(11), product(12,deps=(13,14),logic="allRoomsAvailable"),
+        product(13,deps=(12,14),logic="allRoomsAvailable"),
+        product(14,deps=(12,13),logic="allRoomsAvailable")),
+        PROPERTY,cfg,{101,102,103,104},virtual_rooms=("14",),dependency_physical_rooms=("12","13"),now=now)
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED","true")
+    monkeypatch.setenv("ACCOUNTING_PARENT_BOOKED_ROOM_SUBSET_ENABLED","true")
+    with Session(engine) as db:
+        db.add_all([Room(id=i,room_no=str(i),name=f"Fictional {i}",is_active=True) for i in range(101,105)])
+        db.add_all([SystemSetting(key="integrations",value_json=json.dumps({"beds24":cfg})),
+                    SystemSetting(key=catalog.CACHE_KEY,value_json=json.dumps(evidence))])
+        db.commit()
+        def add(ref,rid,local,*,status="confirmed",source="confirmed",ago=0,end=1,uid="1",prop=PROPERTY):
+            booking=Booking(guest_name="Private guest never returned",external_source="beds24",
+                            external_booking_id=ref,room_id=local,status=status)
+            db.add(booking);db.flush()
+            db.add(Beds24BookingMap(beds24_booking_id=ref,beds24_property_id=prop,sync_status="synced",
+                    local_booking_id=booking.id,last_synced_at=(now-timedelta(hours=ago)).isoformat(),
+                    beds24_room_id=rid,beds24_unit_id=uid,beds24_check_in=day.isoformat(),
+                    beds24_check_out=(day+timedelta(days=end)).isoformat(),
+                    raw_snapshot=json.dumps({"status":source,"roomQty":1,"id":ref,"guest":"Private"})))
+            db.commit()
+        add("91","14",104)
+        add("92","12",102)  # duplicate component: counted once
+        add("93","11",101,ago=25)
+        add("94","11",101,status="cancelled")
+        add("95","11",101,source="blocked")
+        add("96","11",101,uid="999")
+        add("97","11",101,end=0)
+        add("98","11",101,prop="999")
+        result=read_parent_registry(db,PROPERTY,now=now)
+        assert result["booked_rooms"]["count"]==2
+        assert result["booked_rooms"]["names"]==["Fictional 102","Fictional 103"]
+        assert "Private" not in str(result) and "91" not in result["booked_rooms"]["names"]
+        assert "available" not in result and "occupied" not in result
+        old={**evidence};old.pop("virtual_components")
+        cache=db.query(SystemSetting).filter_by(key=catalog.CACHE_KEY).one()
+        cache.value_json=json.dumps(old);db.commit()
+        assert read_parent_registry(db,PROPERTY,now=now)["booked_rooms"]["count"]==1
+        monkeypatch.delenv("ACCOUNTING_PARENT_BOOKED_ROOM_SUBSET_ENABLED")
+        assert "booked_rooms" not in read_parent_registry(db,PROPERTY,now=now)
     engine.dispose()
