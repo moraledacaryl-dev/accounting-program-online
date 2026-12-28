@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import styles from './drawer.module.css';
 import { request } from '../../lib/api';
 import { useAppShell } from '../../components/app-shell/AppShellContext';
 
@@ -26,7 +27,13 @@ function validDrawerSummary(data) {
     ? data[key] === null || amount(data[key]) : amount(data[key]));
 }
 
-function DrawerView() {
+const workflows = [
+  ['counts', '/cash-custody', 'Open or close a cash box'],
+  ['cash', '/daily-cash-entry', 'Record a cash receipt'],
+  ['online', '/reception-payments', 'Report an online payment'],
+];
+
+function DrawerView({ operator }) {
   const [summary, setSummary] = useState(null);
   const [status, setStatus] = useState('Loading');
   const [refresh, setRefresh] = useState(0);
@@ -41,43 +48,50 @@ function DrawerView() {
       setStatus('Loading');
       if (document.hidden) { setStatus('Refresh to view'); return; }
       try {
-        const data = await request('/reception-transactions/daily-drawer-summary', { signal: current.signal });
+        const data = await request('/reception-transactions/daily-drawer-summary', { signal: current.signal, headers: {'X-Reception-Operator': String(operator)} });
         if (!validDrawerSummary(data)) throw new Error('Invalid drawer summary');
         if (active && !current.signal.aborted) { setSummary(data); setStatus('Ready'); }
       } catch (error) {
         if (active && !current.signal.aborted) {
-          setStatus(error.status === 403 ? 'Access restricted' : 'Unavailable');
+          setStatus(error.status === 409 ? 'Account changed. Reopen Reception Transactions.' : error.status === 403 ? 'Access restricted' : 'Unavailable');
         }
       }
     }
     void load();
     const timer = setInterval(load, 60_000);
+    const restore = event => { if (event.persisted) void load(); };
+    window.addEventListener('pageshow', restore);
     document.addEventListener('visibilitychange', load);
     return () => {
       active = false;
       controller?.abort();
       clearInterval(timer);
+      window.removeEventListener('pageshow', restore);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [refresh]);
+  }, [refresh, operator]);
+  const links = workflows.filter(([key]) => Array.isArray(summary?.workflows) && summary.workflows.includes(key));
   return (
-    <section className="section">
+    <section className={`section ${styles.drawer}`}>
       <h1>Reception Transactions</h1>
-      <p className="muted">One verified Reception cash drawer, Manila business day. Read-only; transfers are not sales, and ledger cash is not a physical count.</p>
-      <button type="button" onClick={() => setRefresh(value => value + 1)}>Refresh drawer</button>
-      <p role="status">{status === 'Ready' ? 'Current ledger summary' : status}</p>
+      <p className="muted">Reception Drawer · Manila business day · Read-only summary</p>
+      <div className={styles.refresh}><button type="button" onClick={() => setRefresh(value => value + 1)}>Refresh drawer</button>
+      <p role="status">{status === 'Ready' ? 'Current ledger summary' : status}</p></div>
+      {links.length > 0 && <nav aria-label="Reception tasks" className={styles.tasks}>
+        {links.map(([key, href, label]) => <a className="button" key={key} href={href}>{label}</a>)}
+      </nav>}
       {summary && <div className="card">
         <h2>{summary.business_date}</h2>
         <dl>{rows.map(([label, key]) => <div key={key}><dt>{label}</dt><dd>{summary[key] == null ? 'Unavailable' : 'PHP ' + summary[key]}</dd></div>)}</dl>
         <p>Reconciliation: {summary.reconciliation_status.replaceAll('_', ' ')}</p>
-        <p>Cash and online collections are not established by this ledger projection.</p>
+        <p>Ledger totals include transfers. Check receipts for collections and count the cash separately.</p>
       </div>}
-      <p>Return to Reception by switching to the original browser tab.</p>
+      <p>Switch back to the Reception tab to continue.</p>
     </section>
   );
 }
 
 export default function ReceptionTransactionsPage() {
   const { user } = useAppShell();
-  return user?.id ? <DrawerView key={user.id} /> : null;
+  return user?.id ? <DrawerView key={user.id} operator={user.id} /> : null;
 }
