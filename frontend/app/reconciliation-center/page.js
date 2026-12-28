@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import OwnerResolutionSources from '../../components/OwnerResolutionSources';
 import { useEffect, useMemo, useState } from 'react';
 import { useAppShell } from '../../components/app-shell/AppShellContext';
 import { canAccess } from '../../lib/permissions';
@@ -130,6 +131,7 @@ export default function ReconciliationCenterPage() {
       <div><strong>{SOURCES.length - visible.length}</strong><span>Role-restricted sources</span></div>
       <p className="muted">Unavailable and restricted sources never count as zero exceptions. These are separate controls, not amounts to sum.</p>
     </section>
+    <OwnerResolutionSources user={user} refresh={refresh} />
     <section className="control-center-list" aria-label="Reconciliation workstreams">
       {work.map((item, index) => <article className="section control-center-work" key={item.id}>
         <div className="control-center-work-head">

@@ -2013,6 +2013,7 @@ def create_cash_reconciliation(db: Session, payload: CashReconciliationCreate, u
 
     account = _lock_financial_accounts(db, [payload.financial_account_id])[payload.financial_account_id]
     _require_active_account(account)
+    payload.validate_denomination_account(account)
 
     recon_date = _safe_date(payload.reconciliation_date)
     ensure_date_unlocked(db, recon_date, scope='bir', action='create cash reconciliation in locked period')
@@ -2125,6 +2126,7 @@ def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cas
     account_id = int(payload.financial_account_id or row.financial_account_id)
     account = _lock_financial_accounts(db, [account_id])[account_id]
     _require_active_account(account)
+    payload.validate_denomination_account(account)
 
     opening_balance, expected_in, expected_out, expected_closing = _account_day_expected_values(db, account_id, recon_date)
     actual_counted = _as_float(payload.actual_counted)
@@ -2143,7 +2145,7 @@ def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cas
     row.actual_counted = actual_counted
     row.variance = variance
     row.status = next_status
-    row.counted_by = payload.counted_by or row.counted_by or username
+    row.counted_by = username if payload.denomination_counts is not None else (payload.counted_by or row.counted_by or username)
     row.approved_by = username if next_status in {'reviewed', 'closed'} else row.approved_by
     row.posted_at = recon_date if next_status in {'reviewed', 'closed'} else None
     row.closed_at = recon_date if next_status == 'closed' else None

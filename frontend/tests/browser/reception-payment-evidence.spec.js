@@ -252,3 +252,33 @@ test('staff selects only the friendly reported account, never a private account 
   expect(Object.keys(f.submitted[0])).not.toContain('receiving_account_id');
   expect(Object.keys(f.submitted[0])).not.toContain('reported_destination_account_code');
 });
+
+test('Reception drawer exposes only approved local destinations and clears on account switch', async ({page}, testInfo)=>{
+  let changed=false;
+  await page.route('**/api/**', route=>{
+    const req=route.request(), p=new URL(req.url()).pathname;
+    if(p==='/api/auth/me')return route.fulfill({json:{id:11,username:'fictional',role:'staff',permissions:[]}});
+    if(p==='/api/reception-transactions/daily-drawer-summary'){
+      expect(req.headers()['x-reception-operator']).toBe('11');
+      return changed ? route.fulfill({status:409,json:{detail:'Changed'}}) :
+        route.fulfill({json:{...drawerFixture,workflows:['counts','cash','online','https://invalid.example']}});
+    }
+    return route.fulfill({status:403,json:{}});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/reception-transactions');
+  const links=page.getByRole('navigation',{name:'Reception tasks'}).getByRole('link');
+  await expect(links).toHaveCount(3);
+  expect(await links.evaluateAll(items=>items.map(a=>a.getAttribute('href'))))
+    .toEqual(['/cash-custody','/daily-cash-entry','/reception-payments']);
+  for (const [width,height] of [[390,844],[820,1180],[1536,864],[1920,1080]]) {
+    await page.setViewportSize({width,height});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({path:testInfo.outputPath('fictional-drawer-'+width+'.png'),fullPage:true});
+  }
+  changed=true;
+  await page.getByRole('button',{name:'Refresh drawer'}).click();
+  await expect(page.getByText('Account changed. Reopen Reception Transactions.')).toBeVisible();
+  await expect(links).toHaveCount(0);
+  await expect(page.getByText('Opening ledger balance')).toHaveCount(0);
+});

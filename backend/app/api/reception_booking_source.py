@@ -41,6 +41,7 @@ def _configured_scope():
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY", ""),
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", ""),
         os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
+        os.getenv("ACCOUNTING_PARENT_POOL_PAYMENTS_KEY", ""),
     )}
     if (os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED") != "true"
             or len(key) < 32 or not key.isascii() or not key.isprintable() or looks_like_placeholder_secret(key)
@@ -336,6 +337,7 @@ def _parent_registry_scope():
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY", ""),
         os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", ""),
         os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
+        os.getenv("ACCOUNTING_PARENT_POOL_PAYMENTS_KEY", ""),
         os.getenv("ACCOUNTING_POOL_RECEIPT_EVIDENCE_KEY", ""),
         os.getenv("ACCOUNTING_POOL_RECEIPTS_KEY", ""),
         os.getenv("ACCOUNTING_POOL_REGISTER_KEY", ""),

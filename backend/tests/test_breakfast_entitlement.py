@@ -132,7 +132,7 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
         assert c.execute('SELECT COUNT(*) FROM reception_payment_observations').fetchone()[0]==0
         assert c.execute('SELECT COUNT(*) FROM reception_payment_decisions').fetchone()[0]==0
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0027_pool_complete_day_evidence'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0029_cash_denominations'
         assert c.execute('SELECT COUNT(*) FROM cash_custody_observations').fetchone()[0]==0
         assert c.execute('SELECT COUNT(*) FROM pool_first_entry_evidence').fetchone()[0]==0
         assert c.execute('SELECT COUNT(*) FROM pool_cash_close_evidence').fetchone()[0]==0

@@ -1,14 +1,21 @@
 'use client';
+import useCashActionFocus from '../../components/cashflow/useCashActionFocus';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {request,me,logout} from '../../lib/api';
 import {useAppShell} from '../../components/app-shell/AppShellContext';
 import styles from '../daily-cash-entry/daily-cash.module.css';
+import PHPDenominationInputs, {PHPDenominationEvidence} from '../../components/cashflow/PHPDenominationInputs';
+import {countPHP} from '../../lib/cashDenominations.mjs';
 
 const time=v=>v?new Date(v).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'}):'—';
 const money=v=>'₱'+v;
 function Work({user}){
  const [data,setData]=useState(null),[status,setStatus]=useState('Checking access'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [chosen,setChosen]=useState(null),[amount,setAmount]=useState(''),[note,setNote]=useState(''),[decision,setDecision]=useState(''),[opening,setOpening]=useState(''),[closing,setClosing]=useState('');
+  const focus=useCashActionFocus(chosen);
+ const [countMode,setCountMode]=useState('manual'),[pieces,setPieces]=useState({});
+ const pieceResult=countPHP(pieces);
+ const byPieces=countMode==='pieces'&&chosen?.kind!=='review';
  const sequence=useRef(0),working=useRef(false),safe=useRef(false),locked=useRef(false),token=useRef(null);
  const api=useCallback((path,init={})=>request('/cash-custody'+path,{...init,headers:{...(init.headers||{}),'X-Cash-Custody-Operator':String(user.id)}}),[user.id]);
  const reload=useCallback(async()=>{
@@ -27,15 +34,16 @@ function Work({user}){
    document.addEventListener('visibilitychange',reload);window.addEventListener('focus',reload);window.addEventListener('pageshow',restore);
    return()=>{++sequence.current;safe.current=false;document.removeEventListener('visibilitychange',reload);window.removeEventListener('focus',reload);window.removeEventListener('pageshow',restore);};
  },[reload]);
- function choose(kind,box){if(!safe.current||busy)return;setChosen({kind,box});setAmount('');setNote('');setOpening('');setClosing('');setDecision('');setError('');token.current=crypto.randomUUID();}
+ function choose(kind,box){if(!safe.current||busy)return;setChosen({kind,box});setCountMode('manual');setPieces({});setAmount('');setNote('');setOpening('');setClosing('');setDecision('');setError('');token.current=crypto.randomUUID();}
  async function save(e){
-   e.preventDefault();if(working.current||!safe.current||!chosen||!data)return;
+   e.preventDefault();if(working.current||!safe.current||!chosen||!data||(byPieces&&!pieceResult))return;
    working.current=true;setBusy(true);setError('');
    try{
      const {kind,box}=chosen;let path,body;
      if(kind==='open'){path='/open';body={account:box.key,business_date:data.business_date,amount,note,request_key:token.current};}
      else if(kind==='close'){path='/'+box.observation.id+'/close';body={business_date:data.business_date,amount,note};}
      else{path='/'+box.id+'/review';body={decision,opening:decision==='verified'?opening:null,closing:decision==='verified'?closing:null,reason:note};}
+     if(byPieces){body.amount=pieceResult.total;body.denomination_counts=pieceResult.counts;}
      await api(path,{method:'POST',body:JSON.stringify(body)});setChosen(null);await reload();setStatus(kind==='review'?'Review saved. No ledger change.':'Count saved. No money moved.');
    }catch(e){setError(e.message||'Could not save. Check before retrying.');if(e.message?.startsWith('Account changed.')){safe.current=false;setData(null);setChosen(null);setStatus('Account changed. Reopen cash counts.');}}
    finally{working.current=false;setBusy(false);}
@@ -48,39 +56,53 @@ function Work({user}){
    try{await logout();window.location.replace('/login');}
    catch{working.current=false;setBusy(false);setStatus('Sign out failed. Do not hand over this device.');}
  }
+ const countForm=data&&chosen&&<form className={styles.card} onSubmit={save}>
+    <h2 {...focus.titleProps}>{chosen.kind==='open'?'Opening count':chosen.kind==='close'?'Closing count':'Review count'} · {chosen.box.label}</h2>
+    <fieldset className={styles.fields} disabled={busy||!safe.current}>
+     {chosen.kind==='review'?<>
+      <label>Decision<select required value={decision} onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="verified">Verified</option><option value="held">Hold for review</option></select></label>
+      {decision==='verified'&&<><label>Actual opening amount<input type="number" min="0" step=".01" required value={opening} onChange={e=>setOpening(e.target.value)}/></label><label>Actual closing amount<input type="number" min="0" step=".01" required value={closing} onChange={e=>setClosing(e.target.value)}/></label></>}
+     </>:<>
+      <label>Count method<select value={countMode} onChange={e=>{setCountMode(e.target.value);setPieces({});setAmount('');}}><option value="manual">Enter total</option><option value="pieces">Count bills and coins</option></select></label>
+      <label>Actual cash (PHP)<input type="number" min="0" max="9999999.99" step=".01" required readOnly={byPieces} value={byPieces?pieceResult?.total??'':amount} onChange={e=>setAmount(e.target.value)}/></label>
+      {byPieces&&<div className={styles.full}><PHPDenominationInputs inputs={pieces} onChange={(id,value)=>setPieces(old=>({...old,[id]:value}))}/></div>}
+     </>}
+     <label className={styles.full}>{chosen.kind==='review'?'Review reason':chosen.kind==='close'?'Handover / discrepancy note':'Opening note'}<input required maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder={chosen.kind==='close'?'None if no outstanding issue':''}/></label>
+    </fieldset>
+    <button className="primary" disabled={busy||(byPieces&&(!pieceResult||Number(pieceResult.total)>9999999.99))}>Save {chosen.kind==='review'?'review':'count'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>{focus.restore();setChosen(null);setError('');}}>Cancel</button>
+  </form>;
  return <section className={styles.page}>
   <header className={styles.header}><div><h1>Cash counts</h1><p>{user.full_name||user.username} {data&&'· '+data.business_date}</p></div><button className="secondary" disabled={busy||(!canSignOut&&!locked.current)} onClick={signOut}>Sign out</button></header>
   <p role="status">{status}</p>{error&&<p role="alert">{error}</p>}
   {!data&&!locked.current&&<button className="secondary" disabled={busy} onClick={reload}>Check access</button>}
   {data?.mode==='staff'&&<section className={styles.card}><h2>My cash boxes</h2><p>Count actual cash. Close all open boxes before handing over.</p>
-   {data.boxes.map(b=><article key={b.key} className={styles.entry}><strong>{b.label} · {b.state}</strong>
+   {data.boxes.map(b=>{
+    const kind=b.state==='Open'?'close':'open';
+    const selected=chosen?.kind===kind && chosen.box.key===b.key && b.state!=='In use'
+      && (kind==='open'||chosen.box.observation.id===b.observation.id);
+    return <article key={b.key} className={styles.entry}><strong>{b.label} · {b.state}</strong>
+    {b.observation&&<PHPDenominationEvidence counts={b.observation.opening_denominations} label="Opening"/>}
     {b.observation&&<span>Opened {time(b.observation.opened_at)} · {money(b.observation.opening)}</span>}
-    {b.state!=='In use'&&<button className="secondary" disabled={busy} onClick={()=>choose(b.state==='Open'?'close':'open',b)}>{b.state==='Open'?'Closing count':'Opening count'}: {b.label}</button>}
+    {b.state!=='In use'&&<button className="secondary" disabled={busy} {...focus.triggerProps(selected,()=>choose(kind,b))}>{b.state==='Open'?'Closing count':'Opening count'}: {b.label}</button>}
+    {selected&&countForm}
     {b.state==='In use'&&<span>Another staff member has custody.</span>}
-   </article>)}
+   </article>})}
    {ownOpen&&<p>Finish closing counts to sign out.</p>}
   </section>}
   {data?.mode==='owner'&&<section className={styles.card}><h2>Independent count review</h2><p>Compare physical evidence and the existing cash reconciliation. A reviewed count does not post or close the ledger.</p><a href="/cashflow/reconciliation">Open cash reconciliation</a>
    {data.entries.length===0&&<p>No count records.</p>}
-   {data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.label} · {r.status}</strong><span>{r.actor} · {r.business_date}</span>
+   {data.entries.map(r=>{
+    const selected=chosen?.kind==='review' && chosen.box.id===r.id && r.status==='Awaiting owner review';
+    return <article className={styles.entry} key={r.id}><strong>{r.label} · {r.status}</strong><span>{r.actor} · {r.business_date}</span>
      <span>Opening {money(r.opening)} · {time(r.opened_at)}</span>{r.closing!==null&&<span>Closing {money(r.closing)} · {time(r.closed_at)}</span>}
+     <PHPDenominationEvidence counts={r.opening_denominations} label="Opening"/><PHPDenominationEvidence counts={r.closing_denominations} label="Closing"/>
      <span>{r.closing_note||r.opening_note}</span>{r.reviewed_at&&<span>{r.reviewer} · {time(r.reviewed_at)} · {r.review_reason}</span>}
-     {r.status==='Awaiting owner review'&&<button className="secondary" disabled={busy} onClick={()=>choose('review',r)}>Review: {r.label}</button>}
-   </article>)}
+     {r.status==='Awaiting owner review'&&<button className="secondary" disabled={busy} {...focus.triggerProps(selected,()=>choose('review',r))}>Review: {r.label}</button>}
+     {selected&&countForm}
+   </article>})}
   </section>}
-  {data&&chosen&&<form className={styles.card} onSubmit={save}>
-    <h2>{chosen.kind==='open'?'Opening count':chosen.kind==='close'?'Closing count':'Review count'} · {chosen.box.label}</h2>
-    <fieldset className={styles.fields} disabled={busy||!safe.current}>
-     {chosen.kind==='review'?<>
-      <label>Decision<select required value={decision} onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="verified">Verified</option><option value="held">Hold for review</option></select></label>
-      {decision==='verified'&&<><label>Actual opening amount<input type="number" min="0" step=".01" required value={opening} onChange={e=>setOpening(e.target.value)}/></label><label>Actual closing amount<input type="number" min="0" step=".01" required value={closing} onChange={e=>setClosing(e.target.value)}/></label></>}
-     </>:<label>Actual cash (PHP)<input type="number" min="0" step=".01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>}
-     <label className={styles.full}>{chosen.kind==='review'?'Review reason':chosen.kind==='close'?'Handover / discrepancy note':'Opening note'}<input required maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder={chosen.kind==='close'?'None if no outstanding issue':''}/></label>
-    </fieldset>
-    <button className="primary" disabled={busy}>Save {chosen.kind==='review'?'review':'count'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setChosen(null)}>Cancel</button>
-  </form>}
   {data?.mode==='staff'&&<section className={styles.card}><h2>Today's counts</h2>{data.entries.length===0&&<p>No counts yet.</p>}
-   {data.entries.map(r=><article key={r.id} className={styles.entry}><strong>{r.label} · {r.status}</strong><span>Opened {money(r.opening)} · {time(r.opened_at)}</span>{r.closed_at&&<span>Closed {money(r.closing)} · {time(r.closed_at)}</span>}</article>)}
+   {data.entries.map(r=><article key={r.id} className={styles.entry}><strong>{r.label} · {r.status}</strong><span>Opened {money(r.opening)} · {time(r.opened_at)}</span>{r.closed_at&&<span>Closed {money(r.closing)} · {time(r.closed_at)}</span>}<PHPDenominationEvidence counts={r.opening_denominations} label="Opening"/><PHPDenominationEvidence counts={r.closing_denominations} label="Closing"/></article>)}
   </section>}
  </section>
 }

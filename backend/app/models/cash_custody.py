@@ -1,6 +1,6 @@
 """Physical cash observations only: never money transactions or adjustments."""
 from decimal import Decimal
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.database import Base
 
@@ -17,9 +17,11 @@ class CashCustodyObservation(Base):
     request_key: Mapped[str]=mapped_column(String(36),nullable=False)
     business_date: Mapped[str]=mapped_column(String(10),nullable=False,index=True)
     opening_amount: Mapped[Decimal]=mapped_column(Numeric(16,2),nullable=False)
+    opening_denominations: Mapped[dict | None]=mapped_column(JSON(none_as_null=True),nullable=True)
     opened_at: Mapped[str]=mapped_column(String(40),nullable=False)
     opening_note: Mapped[str]=mapped_column(Text,nullable=False)
     closing_amount: Mapped[Decimal | None]=mapped_column(Numeric(16,2))
+    closing_denominations: Mapped[dict | None]=mapped_column(JSON(none_as_null=True),nullable=True)
     closed_at: Mapped[str | None]=mapped_column(String(40))
     closing_business_date: Mapped[str | None]=mapped_column(String(10))
     closing_note: Mapped[str | None]=mapped_column(Text)
