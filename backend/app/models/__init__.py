@@ -14,3 +14,5 @@ from app.models.pool_online_proof import PoolOnlineFirstEntryEvidence
 from app.models.pool_online_canonical_link import PoolOnlineCanonicalLink
 
 from app.models.pool_complete_day import PoolCompleteDayEvidence
+
+from app.models.historical_cash_evidence import HistoricalCashEvidence

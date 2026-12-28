@@ -139,3 +139,6 @@ api_router.include_router(account_setup_router,prefix='/account-setup',tags=['ow
 
 from app.api.staff_scope_setup import router as staff_scope_setup_router
 api_router.include_router(staff_scope_setup_router,prefix='/staff-scope-setup',tags=['owner-staff-scope-review'])
+
+from app.api.historical_cash_evidence import router as historical_cash_evidence_router
+api_router.include_router(historical_cash_evidence_router,prefix='/historical-cash-evidence',tags=['historical-cash-evidence'])
