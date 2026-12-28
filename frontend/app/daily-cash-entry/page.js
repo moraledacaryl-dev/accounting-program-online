@@ -1,5 +1,6 @@
 'use client';
 
+import useCashActionFocus from '../../components/cashflow/useCashActionFocus';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {request,me,logout} from '../../lib/api';
 import {useAppShell} from '../../components/app-shell/AppShellContext';
@@ -13,6 +14,7 @@ function Work({user}) {
   const [data,setData]=useState(null),[status,setStatus]=useState('Checking access'),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [account,setAccount]=useState(''),[category,setCategory]=useState(''),[amount,setAmount]=useState(''),[receipt,setReceipt]=useState(''),[note,setNote]=useState(''),[adults,setAdults]=useState(''),[childrenCount,setChildrenCount]=useState('');
   const [chosen,setChosen]=useState(null),[decision,setDecision]=useState(''),[proof,setProof]=useState(''),[proofAmount,setProofAmount]=useState(''),[reason,setReason]=useState(''),[proofAdults,setProofAdults]=useState(''),[proofChildren,setProofChildren]=useState('');
+  const focus=useCashActionFocus(chosen);
   const sequence=useRef(0),working=useRef(false),safe=useRef(true),handoverLocked=useRef(false);
   const scoped=useCallback((path,init={})=>request('/daily-cash-entry'+path,{...init,headers:{...(init.headers||{}),'X-Daily-Cash-Operator':String(user.id)}}),[user.id]);
   const reload=useCallback(async ()=>{
@@ -95,17 +97,19 @@ function Work({user}) {
     </>}
     {data?.mode==='owner'&&<>
       <section className={styles.card}><h2>Pending confirmation</h2><p>Check the original receipt and cash evidence before confirming. Staff evidence alone does not post money.</p>
-        {data.entries.length===0?<p>No receipts awaiting review.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.date} · {r.account_label} · {r.receipt_no}</span><span>{r.staff} · {r.note}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<button disabled={busy} onClick={()=>openReview(r)}>Review</button></article>)}
-      </section>{chosen&&<form className={styles.card} onSubmit={review} aria-label="Independent cash receipt review">
-        <h2>Review receipt #{chosen.id}</h2><p>{chosen.category_label} · {chosen.account_label}</p>
+        {data.entries.length===0?<p>No receipts awaiting review.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.date} · {r.account_label} · {r.receipt_no}</span><span>{r.staff} · {r.note}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<button disabled={busy} {...focus.triggerProps(chosen?.id===r.id,()=>openReview(r))}>Review</button>
+        {chosen?.id===r.id&&<form className={styles.card} onSubmit={review} aria-label="Independent cash receipt review">
+        <h2 {...focus.titleProps}>Review receipt #{chosen.id}</h2><p>{chosen.category_label} · {chosen.account_label}</p>
         <fieldset disabled={busy} className={styles.fields}>
           <label>Decision<select aria-label="Decision" value={decision} required onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="approve">Confirm received / paid</option><option value="reject">Do not approve</option></select></label>
           {decision==='approve'&&<><label>Actual receipt number<input required value={proof} onChange={e=>setProof(e.target.value)}/></label>
           <label>Actual amount (PHP)<input required type="number" min=".01" step=".01" value={proofAmount} onChange={e=>setProofAmount(e.target.value)}/></label>
           {chosen.category==='pool_sales'&&<><label>Verified paid adults<input required type="number" min="0" max="1000" step="1" value={proofAdults} onChange={e=>setProofAdults(e.target.value)}/></label><label>Verified paid children<input required type="number" min="0" max="1000" step="1" value={proofChildren} onChange={e=>setProofChildren(e.target.value)}/></label></>}</>}
           <label className={styles.full}>Review reason<input required maxLength={400} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-        </fieldset><button className="primary" disabled={busy||!decision||!reason||(decision==='approve'&&(!proof||!proofAmount||(chosen.category==='pool_sales'&&(proofAdults===''||proofChildren===''))))}>Save review</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setChosen(null)}>Cancel</button>
-      </form>}
+        </fieldset><button className="primary" disabled={busy||!decision||!reason||(decision==='approve'&&(!proof||!proofAmount||(chosen.category==='pool_sales'&&(proofAdults===''||proofChildren===''))))}>Save review</button> <button type="button" className="secondary" disabled={busy} onClick={()=>{focus.restore();setChosen(null);setError('');}}>Cancel</button>
+        </form>}
+        </article>)}
+      </section>
       {data.history?.length>0&&<section className={styles.card}><h2>Recent reviews</h2>{data.history.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)} · {readable(r.status)}</strong><span>{r.account_label} · {r.receipt_no}</span><span>Recorded by {r.staff} · {manilaTime(r.captured_at)}</span><span>Reviewed by {r.reviewer||'Unavailable'} · {manilaTime(r.reviewed_at)}</span></article>)}</section>}
       <section className={styles.card}><h2>Category routing</h2>{data.categories.map(c=><div className={styles.entry} key={c.key}><strong>{c.type} · {c.label}</strong><span>{c.workflow==='manual'?'Manual cash only if assigned and mapped':c.workflow}</span></div>)}</section>
     </>}
