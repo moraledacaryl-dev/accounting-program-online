@@ -2,17 +2,7 @@
 
 import { useState } from 'react';
 import { login } from '../../lib/api';
-
-function safeReturnPath(candidate) {
-  if (!candidate || !candidate.startsWith('/') || candidate.startsWith('//')) return '/dashboard';
-  try {
-    const target = new URL(candidate, window.location.origin);
-    if (target.origin !== window.location.origin || target.pathname === '/login') return '/dashboard';
-    return `${target.pathname}${target.search}${target.hash}`;
-  } catch {
-    return '/dashboard';
-  }
-}
+import { passwordChangePath, safeReturnPath } from '../../lib/authReturn';
 
 export default function LoginPage() {
   const [username, setUsername] = useState('');
@@ -34,12 +24,12 @@ export default function LoginPage() {
     setBusy(true);
     try {
       const session = await login({ username: username.trim(), password });
+      const next = new URLSearchParams(window.location.search).get('next');
       if (session?.user?.must_change_password) {
-        window.location.replace('/change-password');
+        window.location.replace(passwordChangePath(next));
         return;
       }
-      const searchParams = new URLSearchParams(window.location.search);
-      window.location.href = safeReturnPath(searchParams.get('next'));
+      window.location.href = safeReturnPath(next);
     } catch (requestError) {
       setError(requestError.message || 'Invalid username or password.');
       setBusy(false);

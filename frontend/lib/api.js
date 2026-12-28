@@ -1,3 +1,5 @@
+import { passwordChangePath } from './authReturn';
+
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api';
 const CSRF_COOKIE_NAME = 'erp_csrf';
 const CSRF_HEADER_NAME = 'X-CSRF-Token';
@@ -41,7 +43,8 @@ async function request(path, init = {}) {
     window.dispatchEvent(new Event('accounting:session-expired'));
   }
   if (res.status === 428 && data?.detail?.code === 'password_change_required' && typeof window !== 'undefined' && window.location.pathname !== '/change-password') {
-    window.location.replace('/change-password');
+    const target = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.location.replace(passwordChangePath(window.location.pathname === '/login' ? new URLSearchParams(window.location.search).get('next') : target));
   }
   if (!res.ok) {
     const error = new Error(readApiMessage(data?.detail || data?.message || data?.error || data) || 'Request failed');

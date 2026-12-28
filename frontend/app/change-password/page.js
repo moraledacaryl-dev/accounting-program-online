@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { changePassword, logout } from '../../lib/api';
+import { receptionReturnPath } from '../../lib/authReturn';
 
 export default function ChangePasswordPage() {
   const [current, setCurrent] = useState('');
@@ -24,7 +25,8 @@ export default function ChangePasswordPage() {
     setBusy(true);
     try {
       await changePassword({ current_password: current, new_password: next });
-      window.location.replace('/dashboard');
+      const target = receptionReturnPath(new URLSearchParams(window.location.search).get('next'));
+      window.location.replace(target || '/dashboard');
     } catch (err) {
       setError(err.message || 'Could not change your password. Please try again.');
       setBusy(false);
