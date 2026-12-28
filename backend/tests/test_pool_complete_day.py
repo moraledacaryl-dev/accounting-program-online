@@ -194,6 +194,12 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
     assert stable['mapping_revision'] == complete.configuration_revision(complete.verified(db, date.fromisoformat(day))['scope'])
     assert stable['mapping_revision'] != obj['mapping_revision']
     assert stable['receipts'] == obj['receipts'] and stable['window_key'] == obj['window_key']
+    with db.begin_nested() as savepoint:
+        add_settlement(db, day, tx.reference_no.replace('-', ' '))
+        assert read().status_code == 503
+        assert private.get(path, headers=headers).status_code == 503
+        savepoint.rollback()
+    assert read().status_code == 200
     online_tx.is_reversed=True;db.commit()
     assert private.get(parent_path, headers=parent_headers).status_code == 503
     assert private.get(path,headers=headers).status_code==503
@@ -279,3 +285,27 @@ def test_credit_remains_pending_until_independent_canonical_link(ctx, monkeypatc
         assert c.post(path+'/pool-link-canonical', headers=eh(1), json=link).status_code == 200
         assert read().json()['gcash'] == dict(submitted=expected, verified=expected)
     assert db.query(MoneyTransaction).count() == 2
+
+
+def add_settlement(db, day, reference):
+    from app.models.entities import Record, RecordSettlement
+
+    record = Record(module_slug='events', module_name='Events', category='Fictional event',
+                    bucket='Deposits', item='Deposit', transaction_date=day)
+    settlement = RecordSettlement(record=record, settlement_date=day, amount=450,
+                                  payment_method='cash', reference_no=reference)
+    db.add(settlement)
+    db.flush()
+
+
+def test_pool_cash_holds_when_original_receipt_also_settles_a_record(ctx, monkeypatch):
+    db, client, _, _ = ctx
+    _, payload, _, _ = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    read = intraday_client(ctx, monkeypatch, day)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED', 'true')
+    result = client.post(PATH+'/submit', headers=h(11), json=entry(receipt_no='FICT-CASH-02'))
+    assert result.status_code == 200
+    assert read().json()['cash']['submitted']['receipt_count'] == 2
+    add_settlement(db, day, 'FICT-CASH-02')
+    assert read().status_code == 503
