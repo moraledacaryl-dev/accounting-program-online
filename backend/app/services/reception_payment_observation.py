@@ -24,6 +24,7 @@ from app.models.entities import (
 )
 from app.models.reception_payment import ReceptionPaymentObservation as Observation, ReceptionPaymentDecision
 from app.services import reception_daily_scope as policy
+from app.services import pool_online_purpose as pool
 from app.services.attachment_security_service import inspect_attachment_content, scan_quarantined_file
 
 MAX_IMAGE = 2 * 1024 * 1024
@@ -51,6 +52,10 @@ class PaymentInput(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     photo_mime: Literal['image/jpeg', 'image/png'] | None = None
     photo_base64: str | None = Field(default=None, max_length=((MAX_IMAGE + 2)//3)*4)
+    payment_purpose: Literal['pool','other'] | None = None
+    pool_adults: int | None = Field(default=None,ge=0,le=1000,strict=True)
+    pool_children: int | None = Field(default=None,ge=0,le=1000,strict=True)
+    pool_service_date: date | None = None
 
 
 class DecisionInput(BaseModel):
@@ -64,6 +69,12 @@ class DecisionInput(BaseModel):
     receiving_account_id: int | None = Field(default=None, gt=0)
     existing_transaction_id: int | None = Field(default=None, gt=0)
     destination_correction_acknowledged: bool = False
+    pool_verified_adults: int | None = Field(default=None,ge=0,le=1000,strict=True)
+    pool_verified_children: int | None = Field(default=None,ge=0,le=1000,strict=True)
+    pool_first_entry_at: datetime | None = None
+    pool_original_receipt_no: str | None = Field(default=None,max_length=120)
+    pool_receipt_photo_mime: Literal['image/jpeg','image/png'] | None = None
+    pool_receipt_photo_base64: str | None = Field(default=None,max_length=((MAX_IMAGE+2)//3)*4)
 
 
 def _destinations(db,*,lock=False):
@@ -129,7 +140,11 @@ def staff_destinations(db,user_id):
     scope=require_payment_scope(db)
     policy.staff_actor(db,scope,user_id)
     options=_reported_destinations(db)
-    return dict(required=bool(options),destinations=[dict(key=x['key'],label=x['label'],method=x['method']) for x in options.values()])
+    result=dict(required=bool(options),destinations=[dict(key=x['key'],label=x['label'],method=x['method']) for x in options.values()])
+    if pool.enabled():
+        if not options: raise HTTPException(503,'Verify the five friendly receiving accounts first.')
+        result['pool_purpose_enabled']=True
+    return result
 
 
 def owner_destinations(db,user_id):
@@ -213,7 +228,7 @@ def _normalized_column(col):
     return func.upper(col)
 
 
-def _reference_candidates(db, refs):
+def _reference_candidates(db, refs, exclude_tx_id=None):
     """Conservative holds, never automatic payment matching (no amount criterion)."""
     refs = {v.casefold() for v in refs if v}
     normalized={_normalized_ref(v) for v in refs}
@@ -229,7 +244,9 @@ def _reference_candidates(db, refs):
         (IntegrationReviewItem, IntegrationReviewItem.source_event_id),
         (IntegrationReviewItem, IntegrationReviewItem.source_entity_id),
     ):
-        if db.execute(select(model.id).where(_normalized_column(col).in_(normalized)).limit(1)).first():
+        q=select(model.id).where(_normalized_column(col).in_(normalized))
+        if model is MoneyTransaction and exclude_tx_id is not None:q=q.where(MoneyTransaction.id!=exclude_tx_id)
+        if db.execute(q.limit(1)).first():
             return True
     # Exact quoted values can occur in source payloads before a ledger record exists.
     # False-positive holds are acceptable; this does not inspect or expose payloads.
@@ -264,6 +281,12 @@ def _serialize(row, *, owner=False):
                   created_at=row.created_at.isoformat())
     if row.reported_destination_label:
         result['reported_destination_label']=row.reported_destination_label
+    if row.payment_purpose is not None:
+        result.update(payment_purpose=row.payment_purpose)
+        if row.payment_purpose=='pool':
+            result.update(pool_adults=row.pool_adults,pool_children=row.pool_children,pool_service_date=row.pool_service_date.isoformat(),
+                          pool_window_key=row.pool_window_key,pool_window_start=row.pool_window_start,pool_window_end=row.pool_window_end,
+                          pool_evidence_status='reported_only' if row.status in {'unconfirmed','discrepancy'} else 'review_required')
     if owner:
         result.update(reported_destination_account_id=row.reported_destination_account_id,
                       reported_destination_account_code=row.reported_destination_account_code,
@@ -303,6 +326,7 @@ def submit_observation(db, user_id, payload):
         raise HTTPException(503,'Reception destination selection is not verified.')
     _validate_date(payload.payment_date)
     online, receipt = _ref(payload.online_reference), _ref(payload.issuer_receipt_no)
+    purpose=pool.report_fields(payload,aliases,receipt)
     missing_reason = _clean(payload.missing_reference_reason)
     photo, photo_sha = _photo(payload)
     if not online and (not missing_reason or not photo):
@@ -314,6 +338,7 @@ def submit_observation(db, user_id, payload):
                      folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_sha=photo_sha)
     if reported:
         canonical['reported_destination']={k:reported[k] for k in ('key','label','id','code')}
+    if purpose:canonical['purpose']=json.loads(pool.canonical(purpose))
     fingerprint = _key(canonical)
     def prior():
         return db.execute(select(Observation).where(
@@ -340,7 +365,7 @@ def submit_observation(db, user_id, payload):
                       missing_reference_reason=missing_reason, booking_reference=_clean(payload.booking_reference),
                       folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_mime=payload.photo_mime if photo else None,
                       photo_sha256=photo_sha, photo_bytes=photo,
-                      status='discrepancy' if duplicate else 'unconfirmed', has_candidate_duplicate=duplicate, revision=1)
+                      status='discrepancy' if duplicate else 'unconfirmed', has_candidate_duplicate=duplicate, revision=1, **purpose)
     db.add(row)
     try:
         db.commit()
@@ -406,6 +431,7 @@ def review_observation(db, user_id, observation_id, decision):
         raise HTTPException(422, 'Enter the reason or independent credit evidence.')
     values = dict(reviewer_id=reviewer_id, reviewed_at=datetime.now(timezone.utc), review_reason=reason,
                   revision=row.revision+1)
+    pool_tx=None
     if decision.action == 'flag':
         values['status'] = 'discrepancy'
         if decision.existing_transaction_id or decision.credit_reference or decision.credit_date or decision.credit_amount or decision.receiving_account_id or decision.destination_correction_acknowledged:
@@ -438,12 +464,14 @@ def review_observation(db, user_id, observation_id, decision):
                 or (tx.payment_method or '').strip().lower() != row.method
                 or Decimal(str(tx.amount)) != row.amount):
             raise HTTPException(409, 'Existing payment does not match the verified reference, date, method and amount.')
+        pool_tx=tx
         values.update(status='linked_existing', existing_transaction_id=tx.id,
                       verified_credit_date=decision.credit_date, verified_credit_reference=ref,
                       normalized_credit_reference=_normalized_ref(ref),verified_credit_key=_credit_key(ref),
                       verified_receiving_account_id=destination['id'],verified_receiving_account_code=destination['code'])
     else:
         raise HTTPException(422, 'Unknown review action.')
+    pool_proof=pool.prepare(db,row,decision,values,pool_tx)
     # Conditional UPDATE also protects SQLite tests; PostgreSQL row lock serializes decisions.
     try:
         count = db.execute(update(Observation).where(
@@ -458,6 +486,7 @@ def review_observation(db, user_id, observation_id, decision):
             receiving_account_id=values.get('verified_receiving_account_id'),receiving_account_code=values.get('verified_receiving_account_code'),
             credit_amount=decision.credit_amount if decision.action != 'flag' else None,
             existing_transaction_id=values.get('existing_transaction_id')))
+        if pool_proof is not None:db.add(pool_proof)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -488,6 +517,9 @@ def owner_detail(db,user_id,observation_id):
     if not row:
         raise HTTPException(404,'Payment evidence not found.')
     result=_serialize(row,owner=True)
+    if row.payment_purpose=='pool':
+        result['pool_evidence_status']=pool.verification(db,row)
+        result['pool_later_link_available']=pool.later_link_enabled() and result['pool_evidence_status']=='received_pending_canonical'
     history=db.execute(select(ReceptionPaymentDecision).where(
         ReceptionPaymentDecision.observation_id==row.id).order_by(ReceptionPaymentDecision.revision)).scalars()
     refs={_normalized_ref(x) for x in (row.online_reference,row.verified_credit_reference) if x}

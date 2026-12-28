@@ -126,3 +126,16 @@ api_router.include_router(reception_payment_observations_router, prefix='/recept
 
 from app.api.cash_custody import router as cash_custody_router
 api_router.include_router(cash_custody_router,prefix='/cash-custody',tags=['cash-custody'])
+
+from app.api.pool_cash_certification import router as pool_cash_certification_router
+api_router.include_router(pool_cash_certification_router,prefix='/pool-cash-certification',tags=['pool-cash-proof'])
+
+from app.api.pool_complete_day import router as pool_complete_day_router,private_router as pool_complete_source_router
+api_router.include_router(pool_complete_day_router,prefix='/pool-complete-day',tags=['pool-register-proof'])
+api_router.include_router(pool_complete_source_router,prefix='/integrations/reception',tags=['pool-private-source'])
+
+from app.api.account_setup import router as account_setup_router
+api_router.include_router(account_setup_router,prefix='/account-setup',tags=['owner-account-setup'])
+
+from app.api.staff_scope_setup import router as staff_scope_setup_router
+api_router.include_router(staff_scope_setup_router,prefix='/staff-scope-setup',tags=['owner-staff-scope-review'])

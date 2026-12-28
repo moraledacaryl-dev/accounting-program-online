@@ -18,9 +18,9 @@ const STATUS={
 const METHODS={gcash:'GCash',bank_transfer:'Bank transfer'};
 const SOURCE_LINKS={pos:[process.env.NEXT_PUBLIC_POS_APP_URL||'https://pos.hiddenoasis.app','Open POS'],beds24:['https://beds24.com/control2.php','Open Beds24'],inventory:[process.env.NEXT_PUBLIC_INVENTORY_APP_URL||'https://inventory.hiddenoasis.app','Open Inventory'],accounting:['/cashflow/ledger','Open Accounting']};
 const EMPTY_FILTERS={status:'',method:'',start:'',end:''};
-const EMPTY_DECISION={action:'confirm_online_credit',reason:'',credit_date:'',credit_amount:'',credit_reference:'',receiving_account_id:'',existing_transaction_id:'',destination_correction_acknowledged:false};
+const EMPTY_DECISION={action:'confirm_online_credit',reason:'',credit_date:'',credit_amount:'',credit_reference:'',receiving_account_id:'',existing_transaction_id:'',destination_correction_acknowledged:false,pool_verified_adults:'',pool_verified_children:'',pool_first_entry_at:'',pool_original_receipt_no:''};
 const money=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(Number(v));
-const blank=()=>({payment_date:todayISO(),method:'gcash',reported_destination_key:'',amount:'',source:'manual',issuer_receipt_no:'',online_reference:'',missing_reference_reason:'',booking_reference:'',folio_reference:'',note:''});
+const blank=()=>({payment_date:todayISO(),method:'gcash',reported_destination_key:'',amount:'',source:'manual',issuer_receipt_no:'',online_reference:'',missing_reference_reason:'',booking_reference:'',folio_reference:'',note:'',payment_purpose:'',pool_adults:'',pool_children:'',pool_service_date:''});
 const photoHref=(id,owner)=>API_BASE+PATH+'/'+encodeURIComponent(id)+'/photo'+(owner?'?owner_view=true':'');
 const optional=v=>v.trim()||null;
 const query=(filters,offset)=>new URLSearchParams({...Object.fromEntries(Object.entries(filters).filter(([,v])=>v)),offset:String(offset),limit:String(PAGE_SIZE)}).toString();
@@ -44,6 +44,9 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   const [formOpen,setFormOpen]=useState(false);
   const [form,setForm]=useState(blank);
   const [file,setFile]=useState(null);
+  const [poolFile,setPoolFile]=useState(null);
+  const [laterCandidate,setLaterCandidate]=useState(''),[laterReason,setLaterReason]=useState('');
+  const laterRequest=useRef(null);
   const [requestKey,setRequestKey]=useState('');
   const [detail,setDetail]=useState(null);
   const [detailError,setDetailError]=useState('');
@@ -60,7 +63,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
     listRequest.current+=1; detailRequest.current+=1;
     allowedRef.current=false; saving.current=false;
     setAccess(null);setRows([]);setError('');setNotice('');setFormOpen(false);setDetail(null);
-    setFile(null);setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setStaffDestinationScope(null);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
+    setFile(null);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setStaffDestinationScope(null);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
   },[actorKey]);
 
   const reload=useCallback(async()=>{
@@ -86,7 +89,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   useEffect(()=>{reload();},[reload]);
 
   const closeForm=useCallback(()=>{setFormOpen(false);setFile(null);setDetailError('');},[]);
-  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);setDestinations([]);},[]);
+  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setDestinations([]);},[]);
   function openForm(){
     if(!ready||owner||saving.current)return;
     setForm(blank());setRequestKey(crypto.randomUUID());setFile(null);setDetailError('');setNotice('');setFormOpen(true);
@@ -115,6 +118,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
       await evidenceRequest(PATH+'/submit',{method:'POST',body:JSON.stringify({
         request_key:requestKey,payment_date:form.payment_date,method:form.method,amount:form.amount,source:form.source,
         ...(staffDestinationScope.required?{reported_destination_key:form.reported_destination_key}:{}),
+        ...(staffDestinationScope.pool_purpose_enabled?{payment_purpose:form.payment_purpose,...(form.payment_purpose==='pool'?{pool_adults:Number(form.pool_adults),pool_children:Number(form.pool_children),pool_service_date:form.pool_service_date}:{})}:{}),
         issuer_receipt_no:optional(form.issuer_receipt_no),online_reference:optional(form.online_reference),
         missing_reference_reason:form.online_reference.trim()?null:optional(form.missing_reference_reason),
         booking_reference:optional(form.booking_reference),folio_reference:optional(form.folio_reference),
@@ -128,7 +132,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   async function openReview(row){
     if(!ready||!owner||saving.current)return;
     const key=actorKey,seq=++detailRequest.current;
-    setDetail(null);setDecision(EMPTY_DECISION);setDestinations([]);setDetailError('');setNotice('');
+    setDetail(null);setDecision(EMPTY_DECISION);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setDestinations([]);setDetailError('');setNotice('');
     try {
       const [result,allowedAccounts]=await Promise.all([evidenceRequest(PATH+'/owner/'+encodeURIComponent(row.id)),evidenceRequest(PATH+'/owner/destinations')]);
       if(seq===detailRequest.current&&currentActor.current===key){setDetail(result);setDestinations(Array.isArray(allowedAccounts)?allowedAccounts:[]);}
@@ -143,6 +147,10 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
     const key=actorKey;
     const checking=decision.action!=='flag';
     try {
+      const checkingPool=checking&&detail.payment_purpose==='pool';
+      if(checkingPool&&(!poolFile||!['image/jpeg','image/png'].includes(poolFile.type)||poolFile.size>2*1024*1024))throw new Error('Choose the original Pool receipt photo, JPEG or PNG up to 2 MB.');
+      const poolPhoto=checkingPool?await toB64(poolFile):null;
+      if(currentActor.current!==key)return;
       await evidenceRequest(PATH+'/owner/'+encodeURIComponent(detail.id)+'/review',{method:'POST',body:JSON.stringify({
         expected_revision:detail.revision,action:decision.action,reason:decision.reason,
         credit_date:checking?decision.credit_date:null,credit_amount:checking?decision.credit_amount:null,
@@ -150,10 +158,26 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
         receiving_account_id:checking?Number(decision.receiving_account_id):null,
         existing_transaction_id:decision.action==='link_existing'?Number(decision.existing_transaction_id):null,
         ...(checking&&destinationMismatch?{destination_correction_acknowledged:decision.destination_correction_acknowledged}:{}),
+        ...(checkingPool?{pool_verified_adults:Number(decision.pool_verified_adults),pool_verified_children:Number(decision.pool_verified_children),pool_first_entry_at:decision.pool_first_entry_at+(decision.pool_first_entry_at.length===16?':00':'')+'+08:00',pool_original_receipt_no:decision.pool_original_receipt_no,pool_receipt_photo_mime:poolFile.type,pool_receipt_photo_base64:poolPhoto}:{}),
       })});
       if(currentActor.current!==key)return;
       closeDetail();setNotice(decision.action==='confirm_online_credit'?'Credit confirmed; accounting posting is still pending.':decision.action==='link_existing'?'Linked to the existing payment. No new payment created.':'Discrepancy recorded.');reload();
     }catch(e){if(currentActor.current===key)setDetailError(e.message||'Could not review. Refresh and try again.');}
+    finally{if(currentActor.current===key){saving.current=false;setBusy(false);}}
+  }
+  async function saveLaterLink(e){
+    e.preventDefault();
+    if(!visible||!ready||!owner||!detail?.pool_later_link_available||saving.current||!laterCandidate||!laterReason.trim())return;
+    saving.current=true;setBusy(true);setDetailError('');
+    const key=actorKey;
+    try{
+      const payload={expected_revision:detail.revision,existing_transaction_id:Number(laterCandidate),reason:laterReason.trim()};
+      const signature=JSON.stringify(payload);
+      if(laterRequest.current?.signature!==signature)laterRequest.current={signature,key:crypto.randomUUID()};
+      const result=await evidenceRequest(PATH+'/owner/'+encodeURIComponent(detail.id)+'/pool-link-canonical',{method:'POST',body:JSON.stringify({...payload,request_key:laterRequest.current.key})});
+      if(currentActor.current!==key)return;
+      closeDetail();setNotice(result.pool_evidence_status==='verified_linked'?'Linked to the posted Pool payment. No payment was created.':'Link recorded; source needs review.');reload();
+    }catch(e){if(currentActor.current===key)setDetailError(e.message||'Could not link. Check the existing payment before retrying.');}
     finally{if(currentActor.current===key){saving.current=false;setBusy(false);}}
   }
   if(!ready)return <section className="section"><h1>Payment evidence</h1><p role="status">{loading||access===null?'Checking access…':'This work area is unavailable for your account.'}</p>{access!==null&&<button type="button" className="secondary" onClick={reload}>Check again</button>}</section>;
@@ -182,7 +206,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
         <div className="table-wrap" role="region" aria-label="Payment evidence register" tabIndex={0}>
         <table className="table"><thead><tr><th>Date</th><th>Payment</th><th>References</th>{owner&&<th>Reported by</th>}<th>Status</th><th>Actions</th></tr></thead>
           <tbody>{rows.map(row=><tr key={row.id}>
-            <td>{row.payment_date}</td><td className={styles.amount}><strong>{money(row.amount)}</strong><div className="small muted">{row.reported_destination_label||METHODS[row.method]||row.method}</div></td>
+            <td>{row.payment_date}</td><td className={styles.amount}><strong>{money(row.amount)}</strong><div className="small muted">{row.reported_destination_label||METHODS[row.method]||row.method}</div>{row.payment_purpose==='pool'&&<div className="small muted">Pool · {row.pool_adults} adults / {row.pool_children} children</div>}</td>
             <td className={styles.reference}>{row.online_reference||'No online reference'}{row.issuer_receipt_no&&<div className="small muted">Receipt {row.issuer_receipt_no}</div>}{row.booking_reference&&<div className="small muted">Booking {row.booking_reference}</div>}</td>
             {owner&&<td className={styles.reference}>{row.actor_display_name||row.canonical_staff_id}</td>}
             <td><span className="badge">{STATUS[row.status]||'Unavailable'}</span></td>
@@ -203,10 +227,12 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
           <label>Payment date<input aria-label="Payment date" type="date" value={form.payment_date} required onChange={e=>setField('payment_date',e.target.value)}/></label>
           <label>Amount (PHP)<input aria-label="Amount (PHP)" type="number" min="0.01" step="0.01" value={form.amount} required onChange={e=>setField('amount',e.target.value)}/></label>
           {staffDestinationScope?.required?<label>Receiving account<select aria-label="Reported receiving account" required value={form.reported_destination_key} onChange={e=>{const option=staffDestinationScope.destinations.find(x=>x.key===e.target.value);setForm(old=>({...old,reported_destination_key:option?.key||'',method:option?.method||'gcash'}));}}><option value="">Choose where the money was sent</option>{staffDestinationScope.destinations.map(option=><option key={option.key} value={option.key}>{option.label}</option>)}</select></label>:<label>Method<select aria-label="Payment method" value={form.method} onChange={e=>setField('method',e.target.value)}><option value="gcash">GCash</option><option value="bank_transfer">Bank transfer</option><option value="cash" disabled aria-disabled="true">Cash (not available yet)</option></select></label>}
-          <label>Receipt number (if issued)<input aria-label="Receipt number" maxLength={120} value={form.issuer_receipt_no} onChange={e=>setField('issuer_receipt_no',e.target.value)}/></label>
+          {staffDestinationScope?.pool_purpose_enabled&&<label>Payment purpose<select required aria-label="Payment purpose" value={form.payment_purpose} onChange={e=>{const value=e.target.value;setForm(old=>({...old,payment_purpose:value,pool_service_date:value==='pool'?old.payment_date:'',pool_adults:'',pool_children:'',...(value==='pool'?{booking_reference:'',folio_reference:''}:{})}));}}><option value="">Choose purpose</option><option value="pool">Pool entrance</option><option value="other">Other payment</option></select></label>}
+          {form.payment_purpose==='pool'&&staffDestinationScope?.pool_purpose_enabled&&<><label>Pool service date<input type="date" required aria-label="Pool service date" value={form.pool_service_date} onChange={e=>setField('pool_service_date',e.target.value)}/></label><label>Paid adults<input type="number" required min="0" max="1000" step="1" aria-label="Paid adults" value={form.pool_adults} onChange={e=>setField('pool_adults',e.target.value)}/></label><label>Paid children<input type="number" required min="0" max="1000" step="1" aria-label="Paid children" value={form.pool_children} onChange={e=>setField('pool_children',e.target.value)}/></label></>}
+          <label>{form.payment_purpose==='pool'?'Pool receipt number':'Receipt number (if issued)'}<input aria-label="Receipt number" required={form.payment_purpose==='pool'} maxLength={120} value={form.issuer_receipt_no} onChange={e=>setField('issuer_receipt_no',e.target.value)}/></label>
           <label>Online reference<input aria-label="Online reference" maxLength={120} value={form.online_reference} onChange={e=>setField('online_reference',e.target.value)}/></label>
-          <label>Booking reference (if applicable)<input aria-label="Booking reference" maxLength={120} value={form.booking_reference} onChange={e=>setField('booking_reference',e.target.value)}/></label>
-          <label>Folio reference (if applicable)<input aria-label="Folio reference" maxLength={120} value={form.folio_reference} onChange={e=>setField('folio_reference',e.target.value)}/></label>
+          {form.payment_purpose!=='pool'&&<><label>Booking reference (if applicable)<input aria-label="Booking reference" maxLength={120} value={form.booking_reference} onChange={e=>setField('booking_reference',e.target.value)}/></label>
+          <label>Folio reference (if applicable)<input aria-label="Folio reference" maxLength={120} value={form.folio_reference} onChange={e=>setField('folio_reference',e.target.value)}/></label></>}
           <label>Receipt photo {!form.online_reference.trim()?'(required)':'(if available)'}<input aria-label="Receipt photo" type="file" accept="image/png,image/jpeg" required={!form.online_reference.trim()&&!file} onChange={selectFile}/></label>
         </div>
         {!form.online_reference.trim()&&<label>Why is the online reference missing?<textarea aria-label="Missing reference reason" required maxLength={1000} value={form.missing_reference_reason} onChange={e=>setField('missing_reference_reason',e.target.value)}/></label>}
@@ -215,11 +241,12 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
       </form>
     </Drawer>}
     {owner&&<Drawer open={visible&&!!detail} onClose={closeDetail} title="Payment confirmation" description="Verify the actual received credit. Confirmation does not post or settle an account." size="large" busy={busy}
-      dirty={JSON.stringify(decision)!==JSON.stringify(EMPTY_DECISION)} footer={!terminal?<button type="submit" form="payment-review-form" disabled={busy}>Save review</button>:null}>
+      dirty={!!poolFile||!!laterCandidate||!!laterReason||JSON.stringify(decision)!==JSON.stringify(EMPTY_DECISION)} footer={!terminal?<button type="submit" form="payment-review-form" disabled={busy}>Save review</button>:null}>
       {detail&&<>
         {!!detailError&&<p className="error-text" role="alert">{detailError}</p>}
         <section className={"card "+styles.evidenceDetail}><strong>{money(detail.amount)} · {METHODS[detail.method]}</strong><p>{detail.payment_date} · {detail.actor_display_name||detail.canonical_staff_id}</p>
           {detail.reported_destination_label&&<p>Staff reported: {detail.reported_destination_label} (not verified)</p>}<p>Online reference: {detail.online_reference||'Not supplied'}</p><p>Receipt: {detail.issuer_receipt_no||'Not supplied'}</p>
+          {detail.payment_purpose==='pool'&&<><p>Pool entrance · {detail.pool_service_date} · {detail.pool_adults} adults / {detail.pool_children} children (reported)</p><p>{detail.pool_evidence_status==='verified_linked'?'Individually verified and linked':detail.pool_evidence_status==='received_pending_canonical'?'Credit received, source posting is held':detail.pool_evidence_status==='held'?'Pool proof needs review':'Pool quantities not verified'}</p>{terminal&&detail.pool_evidence_status!=='reported_only'&&<a className="button-link secondary-link" href={API_BASE+PATH+'/owner/'+encodeURIComponent(detail.id)+'/pool-receipt-photo'}>Open original Pool receipt proof</a>}</>}
           {detail.booking_reference&&<p>Booking: {detail.booking_reference}</p>}{detail.folio_reference&&<p>Folio: {detail.folio_reference}</p>}
           {detail.missing_reference_reason&&<p>Missing reference: {detail.missing_reference_reason}</p>}{detail.note&&<p>{detail.note}</p>}
           {detail.has_photo&&<a className="button-link secondary-link" href={photoHref(detail.id,true)}>Open receipt photo</a>}
@@ -237,10 +264,12 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
           {decision.action==='link_existing'&&<><label>Existing transaction ID<input aria-label="Existing transaction ID" type="number" min="1" step="1" required value={decision.existing_transaction_id} onChange={e=>updateDecision('existing_transaction_id',e.target.value)}/></label>
             {!!detail.existing_payment_candidates?.length&&<div className="stack">{detail.existing_payment_candidates.map(item=><button key={item.id} type="button" className={"secondary "+styles.candidate} onClick={()=>updateDecision('existing_transaction_id',String(item.id))}>Use #{item.id} • {money(item.amount)} • {item.payment_date} • {item.reference}</button>)}</div>}
             <a href="/cashflow/ledger">Open Accounting ledger</a></>}
+          {detail.payment_purpose==='pool'&&decision.action!=='flag'&&<section className="card stack"><h3>Check original Pool admission receipt</h3><p>Confirm actual counts and first entry from the original receipt. Do not guess from payment time.</p><div className="form-grid"><label>Original Pool receipt number<input required value={decision.pool_original_receipt_no} onChange={e=>updateDecision('pool_original_receipt_no',e.target.value)}/></label><label>Verified paid adults<input required type="number" min="0" max="1000" step="1" value={decision.pool_verified_adults} onChange={e=>updateDecision('pool_verified_adults',e.target.value)}/></label><label>Verified paid children<input required type="number" min="0" max="1000" step="1" value={decision.pool_verified_children} onChange={e=>updateDecision('pool_verified_children',e.target.value)}/></label><label>Actual first entry (Manila)<input required type="datetime-local" step="1" value={decision.pool_first_entry_at} onChange={e=>updateDecision('pool_first_entry_at',e.target.value)}/></label><label>Original Pool receipt photo<input required type="file" accept="image/png,image/jpeg" onChange={e=>setPoolFile(e.target.files?.[0]||null)}/></label></div></section>}
           <label>{decision.action==='flag'?'Reason':'Independent credit evidence / review note'}<textarea aria-label="Review reason" required maxLength={2000} value={decision.reason} onChange={e=>updateDecision('reason',e.target.value)}/></label>
         </form>}
         {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}{item.receiving_account_code?' · '+item.receiving_account_code:''}</li>)}</ul></section>}
         {terminal&&<p role="status">{STATUS[detail.status]}</p>}
+        {detail.pool_later_link_available&&<section className="card stack"><h3>Link posted Pool payment</h3><p>The original Pool receipt and credit are already checked. Select the matching posted payment; no new payment is created.</p>{detail.existing_payment_candidates?.some(item=>['posted','approved'].includes(item.status)&&item.method===detail.method)?<form className="stack" onSubmit={saveLaterLink}><label>Posted payment<select required value={laterCandidate} onChange={e=>setLaterCandidate(e.target.value)}><option value="">Choose the existing payment</option>{detail.existing_payment_candidates.filter(item=>['posted','approved'].includes(item.status)&&item.method===detail.method).map(item=><option key={item.id} value={item.id}>#{item.id} · {money(item.amount)} · {item.payment_date} · {item.reference}</option>)}</select></label><label>Link review note<textarea required maxLength={2000} value={laterReason} onChange={e=>setLaterReason(e.target.value)}/></label><button type="submit" disabled={busy}>Link existing posted payment</button></form>:<p role="status">No posted candidate found. Keep this credit pending until the original payment is posted.</p>}<a href="/cashflow/ledger">Open Accounting ledger</a></section>}
         {detail.verified_credit_reference&&<p className={styles.evidenceDetail}>Verified credit: {detail.verified_credit_reference}</p>}
         {detail.receiving_account_code&&<p>Receiving account: {detail.receiving_account_code}</p>}
         {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>}
