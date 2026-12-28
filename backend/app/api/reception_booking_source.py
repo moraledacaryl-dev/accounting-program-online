@@ -21,6 +21,7 @@ from app.db.database import get_db
 from app.models.entities import Beds24BookingMap, Booking, BookingFolio
 from app.services.beds24_service import load_beds24_settings
 from app.services.reception_room_catalog import cached_room_catalog
+from app.services.parent_room_registry import read_parent_registry
 from app.services.guest_service import folio_balance_summary
 from app.services.system_settings_service import load_system_settings
 
@@ -321,3 +322,43 @@ def booking_mirror_list(
         rows.append(row)
     return _reply(200, {"coverage": "partial_booking_mirror", "complete_manifest_verified": False,
                        "property_id": property_id, "business_date": today, "retrieved_at": now.isoformat(), "rows": rows})
+
+
+def _parent_registry_scope():
+    key = os.getenv("ACCOUNTING_PARENT_ROOM_REGISTRY_KEY", "").strip()
+    prop = os.getenv("ACCOUNTING_PARENT_ROOM_REGISTRY_PROPERTY_ID", "").strip()
+    other_keys = {str(value or "").strip() for value in (
+        settings.secret_key, settings.integration_receive_secret, settings.integration_secret,
+        settings.integration_api_key, settings.integration_password, settings.operations_integration_key,
+        settings.accounting_staff_purchase_key,
+        os.getenv("ACCOUNTING_RECEPTION_CASH_KEY", ""),
+        os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY", ""),
+        os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY", ""),
+        os.getenv("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", ""),
+        os.getenv("ACCOUNTING_POS_BREAKFAST_KEY", ""),
+        os.getenv("ACCOUNTING_POOL_RECEIPT_EVIDENCE_KEY", ""),
+        os.getenv("ACCOUNTING_POOL_RECEIPTS_KEY", ""),
+        os.getenv("ACCOUNTING_POOL_REGISTER_KEY", ""),
+        os.getenv("RECEPTION_ACCOUNTING_POOL_RECEIPTS_KEY", ""),
+    )}
+    if (os.getenv("ACCOUNTING_PARENT_ROOM_REGISTRY_ENABLED") != "true"
+            or os.getenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED") != "true"
+            or prop != os.getenv("ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID", "").strip()
+            or not re.fullmatch(r"[1-9][0-9]{0,19}", prop)
+            or len(key) < 32 or len(set(key)) < 12 or not re.fullmatch(r"[!-~]+", key)
+            or looks_like_placeholder_secret(key) or key in other_keys):
+        return None
+    return key, prop
+
+
+@router.get("/parent-room-registry")
+def parent_room_registry(x_parent_room_registry_key: str | None = Header(None), db: Session = Depends(get_db)):
+    """Separate private same-host service grant. No browser/user or booking access."""
+    scope = _parent_registry_scope()
+    if scope is None:
+        return _reply(503, {"detail": "Parent room registry is not configured"})
+    key, prop = scope
+    if not x_parent_room_registry_key or not x_parent_room_registry_key.isascii() or not hmac.compare_digest(key, x_parent_room_registry_key):
+        return _reply(401, {"detail": "Invalid service credential"})
+    data = read_parent_registry(db, prop, service_key=key)
+    return _reply(200, data) if data else _reply(503, {"detail": "Verified room registry is unavailable"})
