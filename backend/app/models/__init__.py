@@ -4,3 +4,5 @@ from app.models.operations_outbox import OperationsOutboxEvent
 from app.models.journal_linkage_review import JournalLinkageReview
 
 from app.models.reception_payment import ReceptionPaymentObservation, ReceptionPaymentDecision
+
+from app.models.cash_custody import CashCustodyObservation

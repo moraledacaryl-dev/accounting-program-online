@@ -16,7 +16,7 @@ export function receptionReturnPath(candidate) {
   const target = safeReturnPath(candidate, null);
   if (!target) return null;
   // No account, booking or payment parameters travel through first-login setup.
-  return ['/breakfast-planning', '/reception-transactions', '/daily-cash-entry', '/reception-payments'].includes(target) ? target : null;
+  return ['/breakfast-planning', '/reception-transactions', '/daily-cash-entry','/cash-custody', '/reception-payments'].includes(target) ? target : null;
 }
 export function passwordChangePath(candidate) {
   const next = receptionReturnPath(candidate);
