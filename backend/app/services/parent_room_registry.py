@@ -29,7 +29,10 @@ def _booked_subset(db, prop, now, verified, evidence, config, names_by_id):
     from app.models.entities import Beds24BookingMap, Booking
     today = now.astimezone(ZoneInfo("Asia/Manila")).date().isoformat()
     rows = (
-        db.query(Beds24BookingMap, Booking.status, Booking.room_id)
+        db.query(Beds24BookingMap.beds24_check_in, Beds24BookingMap.beds24_check_out,
+                 Beds24BookingMap.last_synced_at, Beds24BookingMap.raw_snapshot,
+                 Beds24BookingMap.beds24_room_id, Beds24BookingMap.beds24_unit_id,
+                 Beds24BookingMap.beds24_booking_id, Booking.status, Booking.room_id)
         .join(Booking, and_(Booking.id == Beds24BookingMap.local_booking_id,
                             Booking.external_source == "beds24",
                             Booking.external_booking_id == Beds24BookingMap.beds24_booking_id))
@@ -45,7 +48,8 @@ def _booked_subset(db, prop, now, verified, evidence, config, names_by_id):
     latest = None
     seen = set()
     components = evidence.get("virtual_components")
-    for row, status, room_id in rows:
+    for row in rows:
+        status, room_id = row.status, row.room_id
         if status not in {"confirmed", "checked_in"}:
             continue
         try:
@@ -60,7 +64,8 @@ def _booked_subset(db, prop, now, verified, evidence, config, names_by_id):
                 continue
             statuses = {str(raw.get(key) or "").strip().lower() for key in ("status", "subStatus", "statusCode")} - {""}
             if (statuses & {"cancelled", "canceled", "noshow", "no_show", "blocked", "blackout",
-                            "out_of_service", "checkedout", "checked_out", "departed", "completed"}
+                            "out_of_service", "outofservice", "black", "cancelledbyguest", "cancelledbyhost",
+                            "allotment", "waitlist", "nonpayment", "checkedout", "checked_out", "departed", "completed"}
                     or not statuses & {"new", "reserved", "confirmed", "booked", "arrived", "checkedin",
                                        "checked_in", "inhouse", "in_house", "staying"}):
                 continue
