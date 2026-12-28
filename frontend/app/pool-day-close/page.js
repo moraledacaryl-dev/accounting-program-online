@@ -1,5 +1,7 @@
 'use client';
 
+import { poolReviewDate } from '../../lib/poolReviewDate';
+
 import {useEffect,useRef,useState} from 'react';
 import {useAppShell} from '../../components/app-shell/AppShellContext';
 import {me,request,API_BASE} from '../../lib/api';
@@ -11,7 +13,7 @@ const php=n=>new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).fo
 const cents=s=>{const p=s.match(/^(\d+)(?:\.(\d{1,2}))?$/);if(!p)throw Error('Enter amounts with up to two decimal places.');return Number(p[1])*100+Number((p[2]||'').padEnd(2,'0'));};
 const photo=file=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(file);});
 function Work({user}){
- const [day,setDay]=useState(newDay),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const [day,setDay]=useState(()=>poolReviewDate() || newDay()),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [selected,setSelected]=useState([]),[proof,setProof]=useState(blank),[file,setFile]=useState(null),[note,setNote]=useState(''),[plain,setPlain]=useState(false);
  const seq=useRef(0),working=useRef(false),retry=useRef(null);
  const check=async()=>{const current=await me();if(current?.id!==user.id||current?.role!=='owner'||current?.must_change_password){setData(null);throw Error('Account changed. Reopen Pool register.');}};
@@ -32,7 +34,11 @@ function Work({user}){
    reset();await read();
   }catch(e){setError(e.message||'Register certificate not saved. Retry without changing the evidence.');}finally{working.current=false;setBusy(false);}
  }
- return <main className={styles.page}><header><div><span>Owner review</span><h1>Complete Pool register</h1></div><a href="/pool-cash-proof">Pool cash proof</a></header>
+ return <main className={styles.page}><header><div><span>Owner review</span><h1>Complete Pool register</h1></div><nav aria-label="Resolve Pool receipts" className={styles.links}>
+   <a href="/daily-cash-entry">Review cash entries</a>
+   <a href={'/pool-cash-proof?pool_day='+day}>Pool cash proof</a>
+   <a href={'/reception-payments?pool_day='+day}>Review online receipts</a>
+  </nav></header>
   <label>Business date<input type="date" max={newDay()} value={day} onChange={e=>setDay(e.target.value)}/></label>
   <p>Check the complete actual Pool receipt register. This does not use the Security count or post any payment.</p>
   {error&&<p role="alert" className={styles.hold}>{error}</p>}

@@ -1,5 +1,7 @@
 'use client';
 
+import { poolReviewDate } from '../../lib/poolReviewDate';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Drawer from '../../components/ui/Drawer';
 import { useAppShell } from '../../components/app-shell/AppShellContext';
@@ -31,12 +33,17 @@ const toB64=file=>new Promise((resolve,reject)=>{
   reader.readAsDataURL(file);
 });
 
+function initialFilters(owner) {
+  const day = owner && poolReviewDate();
+  return day ? {...EMPTY_FILTERS,start:day,end:day} : EMPTY_FILTERS;
+}
+
 function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   const owner=user?.role==='owner';
   const actorKey=user?.id!=null?String(user.id)+':'+user.role:'';
   const [access,setAccess]=useState(null);
   const [rows,setRows]=useState([]);
-  const [filters,setFilters]=useState(EMPTY_FILTERS);
+  const [filters,setFilters]=useState(()=>initialFilters(owner));
   const [offset,setOffset]=useState(0);
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState('');
@@ -63,7 +70,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
     listRequest.current+=1; detailRequest.current+=1;
     allowedRef.current=false; saving.current=false;
     setAccess(null);setRows([]);setError('');setNotice('');setFormOpen(false);setDetail(null);
-    setFile(null);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setStaffDestinationScope(null);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
+    setFile(null);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setStaffDestinationScope(null);setBusy(false);setOffset(0);setFilters(initialFilters(owner));
   },[actorKey]);
 
   const reload=useCallback(async()=>{

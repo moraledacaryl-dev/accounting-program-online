@@ -12,7 +12,7 @@ from app.api.deps import get_current_user
 from app.api.reception_private import require_private_reception_peer
 from app.db.database import get_db
 from app.models.pool_complete_day import PoolCompleteDayEvidence
-from app.services import pool_complete_day as service
+from app.services import pool_complete_day as service, parent_pool_intraday as intraday
 
 router=APIRouter()
 private_router=APIRouter(dependencies=[Depends(require_private_reception_peer)])
@@ -122,23 +122,30 @@ def parent_pool_payments(
         if not re.fullmatch(r'[!-~]{32,256}', key) or len(set(key)) < 12:
             return _parent_pool_unavailable(503)
         day = service.now().astimezone(MANILA).date()
+        enabled = os.getenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED') == 'true'
         with _read_only_proof(db):
-            source = service.verified(db, day)
+            # A broken or superseded close must never fall back to provisional figures.
+            if enabled and service.latest(db, day) is None:
+                totals = intraday.reports(db, day, mapping)
+                coverage = 'reported_pool_receipts'
+            else:
+                source = service.verified(db, day)
+                pin = service.configuration_revision(source['scope']) if enabled else source['mapping_revision']
+                if source['business_date'] != day.isoformat() or pin != mapping:
+                    return _parent_pool_unavailable(503)
+                coverage = 'complete_pool_receipt_evidence'
+                totals = {
+                    method: {field: source['totals'][method][field] for field in ('centavos', 'adults', 'children')}
+                    for method in ('cash', 'gcash')
+                }
         observed = service.now()
-        if (source['business_date'] != day.isoformat() or observed.astimezone(MANILA).date() != day
-                or source['mapping_revision'] != mapping):
+        if observed.astimezone(MANILA).date() != day:
             return _parent_pool_unavailable(503)
-        # The original register proves coverage for all tenders, including
-        # excluded bank transfers. Only cash and GCash aggregates leave here.
-        totals = {
-            method: {field: source['totals'][method][field] for field in ('centavos', 'adults', 'children')}
-            for method in ('cash', 'gcash')
-        }
         return JSONResponse({
             'property_id': PROPERTY,
             'business_date': day.isoformat(),
             'observed_at': observed.isoformat(),
-            'coverage': 'complete_pool_receipt_evidence',
+            'coverage': coverage,
             'currency': 'PHP',
             **totals,
         }, headers={'Cache-Control': 'private, no-store'})

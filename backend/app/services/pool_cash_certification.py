@@ -70,6 +70,13 @@ def scope(db,user,day,lock=False):
         lane.fail(404,'Pool cash proof unavailable.')
     cfg=lane.config()
     lane.reviewer(cfg,user)
+    return source_binding(db,cfg,day,lock=lock)
+
+
+def source_binding(db,cfg,day,lock=False):
+    """Read the existing Pool account and window without acting as a reviewer."""
+    if os.getenv('ACCOUNTING_POOL_CASH_CERTIFICATION_ENABLED')!='true':
+        lane.fail(404,'Pool cash proof unavailable.')
     try:
         raw=json.loads(os.getenv('ACCOUNTING_POOL_CASH_WINDOW_JSON',''),object_pairs_hook=lane.pairs)
         require(set(raw)=={'key','start','end','mapping_revision'})
