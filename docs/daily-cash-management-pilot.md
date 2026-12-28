@@ -63,3 +63,7 @@ The disabled default is ACCOUNTING_DAILY_CASH_ENTRY_ENABLED=false. Only after ex
 ```
 
 Validate actual live Financial Accounts and active taxonomy under existing owner Settings before configuring. The pilot config is an exact allowlist pinned to reviewed account and category identity; changes to names/codes/categories or staff assignments fail closed instead of broadening access. A future separately reviewed owner UI can edit reviewed grants. Do not seed new financial accounts automatically. No credentials or live IDs are supplied here. Deploy web and API together only after protected checks, named-user verification and separate explicit authority. No live enrollment, grant, feature flag, posting, import, or deployment was performed.
+
+
+## Combined source candidate
+The independent online evidence lane is ported on top of this exact cash candidate; separate flags, named actors, account permissions and first-login routes remain intact. Cash submission and owner approval now hold any normalized receipt shared by an existing online observation, even if online evidence is disabled. The online lane already holds receipts found in the canonical cash/transfer ledger. A reference collision is not proof of a duplicate or a matching payment; leave it unresolved for independent owner investigation. No cash ledger effect occurs merely because online money is confirmed. This integration does not enable physical close or pool count reconciliation.

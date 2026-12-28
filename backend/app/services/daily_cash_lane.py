@@ -13,11 +13,12 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.business_clock import business_today
 from app.models.entities import AccountTransfer, ExternalEmployeeReference, FinancialAccount, MoneyTransaction, TaxonomyNode
+from app.models.reception_payment import ReceptionPaymentObservation
 from app.schemas.cashflow import CashflowActionPayload, MoneyTransactionCreate
 from app.services.auth_service import is_integration_username
 from app.services.bir_service import ensure_date_unlocked
@@ -278,8 +279,18 @@ def duplicate(db,receipt,exclude=None):
     q=select(MoneyTransaction.id).where(func.upper(func.trim(MoneyTransaction.reference_no))==receipt)
     if exclude is not None:
         q=q.where(MoneyTransaction.id!=exclude)
+    # A submitted online receipt is evidence, not money; nevertheless its
+    # reference must hold any duplicate physical-cash entry/review. Check even
+    # with the online feature disabled: disabling intake does not erase evidence.
+    normalized=re.sub(r'[^A-Za-z0-9]','',receipt).upper()
+    observed=select(ReceptionPaymentObservation.id).where(or_(
+        ReceptionPaymentObservation.normalized_receipt_no==normalized,
+        ReceptionPaymentObservation.normalized_online_reference==normalized,
+        ReceptionPaymentObservation.normalized_credit_reference==normalized,
+    )).limit(1)
     return (db.execute(q.limit(1)).scalar_one_or_none() is not None or
-            db.execute(select(AccountTransfer.id).where(func.upper(func.trim(AccountTransfer.reference_no))==receipt).limit(1)).scalar_one_or_none() is not None)
+            db.execute(select(AccountTransfer.id).where(func.upper(func.trim(AccountTransfer.reference_no))==receipt).limit(1)).scalar_one_or_none() is not None or
+            db.execute(observed).scalar_one_or_none() is not None)
 
 def own_scope(db,scope,user):
     grant=actor(db,scope,user)

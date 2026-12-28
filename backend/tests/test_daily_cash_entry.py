@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date,datetime,timezone
 from decimal import Decimal
 import json
 import pytest
@@ -13,6 +13,7 @@ from app.api.deps import get_current_user
 from app.core.business_clock import business_today
 from app.db.database import Base,get_db
 from app.models.entities import User,TaxonomyNode,FinancialAccount,MoneyTransaction,ExternalEmployeeReference,AccountTransfer
+from app.models.reception_payment import ReceptionPaymentObservation
 from app.services.daily_cash_lane import SOURCE
 
 PATH='/api/daily-cash-entry'
@@ -139,3 +140,35 @@ def test_generic_cashflow_cannot_bypass_pending_review(ctx):
     assert client.put('/api/cashflow/transactions/'+str(row['id']),json={'status':'posted'}).status_code==409
     assert db.get(FinancialAccount,21).current_balance==100
     assert db.get(MoneyTransaction,row['id']).status=='pending_approval'
+
+
+def insert_online_evidence(db, receipt, request):
+    # Fictional isolated evidence: no MoneyTransaction or ledger effects.
+    record=ReceptionPaymentObservation(actor_id=11,canonical_staff_id='101',actor_display_name='Fictional receptionist',
+        request_key=request,payload_hash='FICT-'+request,business_date=date.fromisoformat(business_today()),method='gcash',
+        amount=Decimal('450.00'),issuer_receipt_no=receipt,normalized_receipt_no='FICTREC1',
+        online_reference='FICT-ONLINE',normalized_online_reference='FICTONLINE',status='unconfirmed',revision=1)
+    db.add(record);db.commit()
+
+
+def test_online_evidence_hold_before_cash_submission(ctx,monkeypatch):
+    db,client,state,_=ctx
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED','false')
+    insert_online_evidence(db,'FICT REC 1','00000000-0000-4000-8000-000000000001')
+    assert client.get('/api/reception-payment-observations/own',headers={'X-Payment-Operator':'11'}).status_code==404
+    assert client.post(PATH+'/submit',json=entry(),headers=h(11)).status_code==409
+    assert db.get(FinancialAccount,21).current_balance==100
+    assert db.execute(select(MoneyTransaction)).scalars().all()==[]
+    assert client.post(PATH+'/submit',json=entry(receipt_no='FICT-REC-2'),headers=h(11)).status_code==200
+
+
+def test_online_evidence_hold_at_cash_approval(ctx):
+    db,client,state,_=ctx
+    pending=client.post(PATH+'/submit',json=entry(),headers=h(11))
+    assert pending.status_code==200,pending.text
+    insert_online_evidence(db,'FICT.REC.1','00000000-0000-4000-8000-000000000002')
+    state['id']=1
+    proof={'decision':'approve','receipt_no':'FICT-REC-1','amount':'450.00','reason':'Independent fictional check','pool_adults':3,'pool_children':0}
+    assert client.post(PATH+'/owner/'+str(pending.json()['id'])+'/review',json=proof,headers=h(1)).status_code==409
+    assert db.get(FinancialAccount,21).current_balance==100
+    assert db.get(MoneyTransaction,pending.json()['id']).status=='pending_approval'
