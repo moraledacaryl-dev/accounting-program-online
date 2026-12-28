@@ -72,7 +72,7 @@ def service_plans(service_date:date,db:Session=Depends(get_db)):
 
 # Named Reception and Security planning only. Never grant bookings.view/edit
 # or let a named employee confirm the entitlement, settle or redeem an order.
-def staff_planning_actor(user=Depends(get_current_user)):
+def staff_planning_actor(user=Depends(get_current_user), x_planning_operator: str | None = Header(default=None)):
     reception_raw=os.getenv('ACCOUNTING_BREAKFAST_RECEPTION_USER_IDS','')
     security_raw=os.getenv('ACCOUNTING_BREAKFAST_SECURITY_USER_IDS','')
     reception=allowed_user_ids(reception_raw)
@@ -83,6 +83,10 @@ def staff_planning_actor(user=Depends(get_current_user)):
             or user.role in {'owner','admin'} or is_integration_username(user.username)
             or user.id not in reception | security):
         raise HTTPException(403,'Breakfast planning access is not verified for this account.',headers={'Cache-Control':'no-store'})
+    # The session remains authoritative. The page can only narrow its own use.
+    if x_planning_operator != str(user.id):
+        raise HTTPException(409, 'Account changed. Reopen breakfast choices.',
+                            headers={'Cache-Control':'no-store'})
     return user
 
 

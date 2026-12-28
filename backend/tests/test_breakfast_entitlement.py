@@ -278,6 +278,8 @@ def test_named_staff_breakfast_planning_is_narrow_and_default_off(ctx,monkeypatc
     actor.permissions=set()
     assert c.get(path(bid,day)).status_code==403
     assert c.put(path(bid,day),json={'included_count':1,'confirmed':True}).status_code==403
+    assert c.get(rooms).status_code==409
+    c.headers['X-Planning-Operator']='101'
     listed=c.get(rooms)
     assert listed.status_code==200,listed.text
     assert listed.headers['Cache-Control']=='no-store'
@@ -286,6 +288,16 @@ def test_named_staff_breakfast_planning_is_narrow_and_default_off(ctx,monkeypatc
     assert c.get(endpoint).status_code==200
     assert c.put(endpoint,json=payload).status_code==200
     actor.id=102;actor.username='fictional-security';actor.role='employee'
+    # A Front Desk tab cannot read, change or cancel as the next named Security user.
+    assert c.get(rooms).status_code==409
+    assert c.get(endpoint).status_code==409
+    for change in ({**payload,'expected_revision':1,'drink_choice':'sikwate'},
+                   {'guest_slot':1,'expected_revision':1,'cancel':True}):
+        stopped=c.put(endpoint,json=change)
+        assert stopped.status_code==409 and stopped.headers['Cache-Control']=='no-store'
+    assert db.query(BreakfastPlanSlot).one().revision==1
+    assert db.query(AuditEvent).filter_by(entity_type='breakfast_plan_slot').count()==1
+    c.headers['X-Planning-Operator']='102'
     assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'sikwate'}).status_code==200
     assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'sikwate'}).status_code==200
     assert c.put(endpoint,json={**payload,'expected_revision':1,'drink_choice':'brewed_coffee'}).status_code==409
