@@ -80,17 +80,20 @@ def test_submission_pending_and_idempotent_with_independent_owner_review(ctx):
     assert row.category=='Fictional pool admissions' and row.created_by=='fictional-reception'
     assert db.get(FinancialAccount,21).current_balance==100
     assert len(db.execute(select(MoneyTransaction)).scalars().all())==1
-    proof={'decision':'approve','receipt_no':'FICT-REC-1','amount':'450.00','reason':'Original fictional receipt and cash checked'}
+    proof={'decision':'approve','receipt_no':'FICT-REC-1','amount':'450.00','reason':'Original fictional receipt and cash checked','pool_adults':3,'pool_children':0}
     assert client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(11)).status_code==403
     state['id']=1
     queue=client.get(PATH+'/today',headers=h(1))
     assert queue.status_code==200 and queue.json()['entries'][0]['id']==row.id
     assert client.post(PATH+'/owner/'+str(row.id)+'/review',json={**proof,'amount':'400.00'},headers=h(1)).status_code==422
+    assert client.post(PATH+'/owner/'+str(row.id)+'/review',json={**proof,'pool_adults':2},headers=h(1)).status_code==422
+    assert client.post(PATH+'/owner/'+str(row.id)+'/review',json={**proof,'pool_children':None},headers=h(1)).status_code==422
     result=client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(1))
     assert result.status_code==200,result.text
     assert result.json()['status']=='approved'
     db.refresh(row)
     assert db.get(FinancialAccount,21).current_balance==550 and row.journal_entry_id is None
+    assert 'verified paid adults=3; paid children=0' in row.notes
     assert client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(1)).status_code==409
     assert db.get(FinancialAccount,21).current_balance==550
 
