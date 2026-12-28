@@ -176,9 +176,9 @@ test('the owner can retire the unused Main Safe, retain historical access and re
     if(path==='/api/cashflow/ledger')return route.fulfill({json:{rows:[],transaction_count:0}});
     return route.fulfill({json:[]});
   });
-  page.on('dialog',dialog=>dialog.accept());
   await page.goto('/cashflow?tab=settings');
   await page.getByRole('button',{name:'Retire Main Safe'}).click();
+  await page.getByRole('button',{name:'Confirm retirement'}).click();
   await expect(page.getByRole('button',{name:'Restore Main Safe'})).toBeVisible();
   expect(changed).toEqual([{is_active:false}]);
   await page.getByRole('button',{name:'Cash Ledger',exact:true}).click();
