@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import pytest
@@ -72,8 +73,13 @@ def test_submission_pending_and_idempotent_with_independent_owner_review(ctx):
     first=client.post(PATH+'/submit',json=entry(),headers=h(11))
     assert first.status_code==200,first.text
     assert first.json()['status']=='pending_approval'
+    captured=datetime.fromisoformat(first.json()['captured_at'])
+    assert captured.utcoffset()==timezone.utc.utcoffset(captured)
+    assert business_today(captured)==first.json()['date']
+    assert first.json()['reviewed_at'] is None
     same=client.post(PATH+'/submit',json=entry(),headers=h(11))
     assert same.status_code==200 and same.json()['id']==first.json()['id']
+    assert same.json()['captured_at']==first.json()['captured_at']
     assert client.post(PATH+'/submit',json=entry(amount='451.00'),headers=h(11)).status_code==409
     row=db.get(MoneyTransaction,first.json()['id'])
     assert row.external_source==SOURCE and row.journal_entry_id is None
@@ -91,6 +97,11 @@ def test_submission_pending_and_idempotent_with_independent_owner_review(ctx):
     result=client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(1))
     assert result.status_code==200,result.text
     assert result.json()['status']=='approved'
+    assert result.json()['reviewer']=='fictional-owner'
+    reviewed=datetime.fromisoformat(result.json()['reviewed_at'])
+    assert reviewed.utcoffset()==timezone.utc.utcoffset(reviewed) and reviewed>=captured
+    history=client.get(PATH+'/today',headers=h(1)).json()['history']
+    assert history[0]['reviewed_at']==result.json()['reviewed_at'] and history[0]['staff']=='fictional-reception'
     db.refresh(row)
     assert db.get(FinancialAccount,21).current_balance==550 and row.journal_entry_id is None
     assert 'verified paid adults=3; paid children=0' in row.notes
@@ -100,7 +111,7 @@ def test_submission_pending_and_idempotent_with_independent_owner_review(ctx):
 @pytest.mark.parametrize('changes,status',[({'account':'vault'},403),({'category':'room_sales'},403),
     ({'category':'cafe_sales'},403),({'category':'cash_vault'},403),({'category':'reconcile'},403),
     ({'amount':'0'},422),({'amount':'NaN'},422),({'receipt_no':''},422),({'business_date':'2000-01-01'},409),
-    ({'status':'posted'},422),({'financial_account_id':22},422),({'amount':'1.111'},422),({'pool_adults':None},422),({'pool_adults':0},422)])
+    ({'status':'posted'},422),({'financial_account_id':22},422),({'transaction_at':'2000-01-01T00:00:00Z'},422),({'amount':'1.111'},422),({'pool_adults':None},422),({'pool_adults':0},422)])
 def test_reject_unassigned_or_invalid_entries(ctx,changes,status):
     db,client,_,_=ctx
     assert client.post(PATH+'/submit',json=entry(**changes),headers=h(11)).status_code==status

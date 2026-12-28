@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 from fastapi import HTTPException
@@ -243,15 +244,34 @@ def row_meta(row):
         except (ValueError,TypeError,AttributeError,IndexError):
             fail(503,'Stored cash evidence requires review.')
 
+def prior_review(row):
+    # Canonical approval/cancellation appends the reason; later reversal
+    # appends its own line. The original UTC reviewer evidence stays intact.
+    for line in (row.notes or '').splitlines()[1:]:
+        for prefix in ('Approved: Daily cash review ', 'Cancelled: Daily cash review '):
+            if line.startswith(prefix):
+                try:
+                    info=json.loads(line[len(prefix):])
+                    stamp=datetime.fromisoformat(info['reviewed_at'])
+                    if stamp.tzinfo is None or not info.get('reviewer'):
+                        continue
+                    return info
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    continue
+    return None
+
 def project(row,owner=False):
     meta=row_meta(row)
+    review=prior_review(row)
     data={'id':row.id,'date':row.transaction_date,'account':meta['account'],'category':meta['category'],
           'account_label':ACCOUNTS[meta['account']],'category_label':CATEGORY[meta['category']][1],
           'type':CATEGORY[meta['category']][0],'amount':f'{Decimal(str(row.amount)):.2f}',
           'receipt_no':row.reference_no,'note':meta['note'],'status':row.status,
-          'pool_adults':meta['pool_adults'],'pool_children':meta['pool_children']}
+          'pool_adults':meta['pool_adults'],'pool_children':meta['pool_children'],
+          'captured_at':row.transaction_at,'reviewed_at':review['reviewed_at'] if review else None}
     if owner:
         data['staff']=row.created_by
+        data['reviewer']=review['reviewer'] if review else None
     return data
 
 def duplicate(db,receipt,exclude=None):
@@ -281,7 +301,8 @@ def own_scope(db,scope,user):
 
 def submit(db,scope,user,payload):
     grant=actor(db,scope,user)
-    if payload.business_date!=business_today():
+    captured=datetime.now(timezone.utc)
+    if payload.business_date!=business_today(captured):
         fail(409,'Business day changed. Refresh before recording cash.')
     if payload.category not in grant['accounts'].get(payload.account,[]):
         fail(403,'Cash account or category is not assigned.')
@@ -309,7 +330,8 @@ def submit(db,scope,user,payload):
     direction='in' if CATEGORY[payload.category][0]=='Intake' else 'out'
     try:
         item=create_money_transaction(db,MoneyTransactionCreate(
-            transaction_date=payload.business_date,direction=direction,financial_account_id=row_account.id,
+            transaction_date=payload.business_date,transaction_at=captured.isoformat(timespec='seconds'),
+            direction=direction,financial_account_id=row_account.id,
             module=mapping['module'],category=mapping['category'],subcategory=mapping['bucket'],level3_item=mapping['item'],
             amount=float(payload.amount),payment_method='cash',reference_no=payload.receipt_no,notes=metadata,
             status='pending_approval',auto_post_accounting=False,bir_include=False,allow_overdraw=False,
@@ -335,7 +357,10 @@ def owner_scope(db,scope,user):
     reviewer(scope,user)
     rows=db.execute(select(MoneyTransaction).where(MoneyTransaction.external_source==SOURCE,
          MoneyTransaction.status=='pending_approval').order_by(MoneyTransaction.id.asc()).limit(100)).scalars().all()
+    history=db.execute(select(MoneyTransaction).where(MoneyTransaction.external_source==SOURCE,
+        MoneyTransaction.status.in_(['approved','posted','cancelled','reversed'])).order_by(MoneyTransaction.id.desc()).limit(25)).scalars().all()
     return {'mode':'owner','business_date':business_today(),'entries':[project(row,True) for row in rows],
+            'history':[project(row,True) for row in history],
             'categories':[{'key':k,'type':v[0],'label':v[1],'workflow':v[2]} for k,v in CATEGORY.items()]}
 
 def owner_review(db,scope,user,transaction_id,payload):
@@ -379,7 +404,10 @@ def owner_review(db,scope,user,transaction_id,payload):
         # Preserve authoritative cash-day/period checks and ledger effects.
         _ensure_cash_day_open(db,row.financial_account_id,row.transaction_date,action='review cash entry')
         ensure_date_unlocked(db,row.transaction_date,scope='bir',action='review cash entry')
-        action=CashflowActionPayload(action_date=business_today(),reason=f'Independent review (owner {user.id}): {reason}')
+        reviewed=datetime.now(timezone.utc)
+        audit=json.dumps({'reviewed_at':reviewed.isoformat(timespec='seconds'),'reviewer':user.username,
+            'reviewer_id':user.id,'reason':reason},ensure_ascii=True,separators=(',',':'),sort_keys=True)
+        action=CashflowActionPayload(action_date=business_today(reviewed),reason='Daily cash review '+audit)
         if payload.decision=='approve':
             approve_money_transaction(db,row.id,action,username=user.username)
         else:

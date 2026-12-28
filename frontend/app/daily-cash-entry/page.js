@@ -6,6 +6,7 @@ import {useAppShell} from '../../components/app-shell/AppShellContext';
 import styles from './daily-cash.module.css';
 
 const fmt=value=>'PHP '+value;
+const manilaTime=value=>{const stamp=value?new Date(value):null;return stamp&&!Number.isNaN(stamp.getTime())?stamp.toLocaleString('en-PH',{timeZone:'Asia/Manila',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})+' (Manila)':'Time unavailable';};
 const readable=value=>({'pending_approval':'Awaiting owner review','approved':'Confirmed','cancelled':'Not approved','posted':'Posted','reversed':'Reversed'})[value]||'Review required';
 
 function Work({user}) {
@@ -87,14 +88,14 @@ function Work({user}) {
           {category==='pool_sales'&&<><label>Paid adults<input required type="number" min="0" max="1000" step="1" value={adults} onChange={e=>setAdults(e.target.value)}/></label><label>Paid children<input required type="number" min="0" max="1000" step="1" value={childrenCount} onChange={e=>setChildrenCount(e.target.value)}/></label></>}
           <label className={styles.full}>Short note<input required maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder="What was paid or received?"/></label>
         </fieldset><button type="submit" className="primary" disabled={busy||!selected||!receipt||!amount||!note}>Save for owner review</button></form>
-      <div className={styles.card}><h2>My receipts today</h2>{data.entries.length===0?<p>No receipts recorded.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.account_label} · {r.receipt_no}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<span>{readable(r.status)}</span></article>)}</div>
+      <div className={styles.card}><h2>My receipts today</h2>{data.entries.length===0?<p>No receipts recorded.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.account_label} · {r.receipt_no}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<span>{readable(r.status)}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.reviewed_at&&<span>Reviewed {manilaTime(r.reviewed_at)}</span>}</article>)}</div>
       <div className={styles.card}><h2>Online receipts, transfers and daily close</h2><ul><li>{data.online_status}</li><li>{data.transfer_status}</li><li>{data.close_status}</li></ul>
         {accountOptions.some(a=>a.key==='reception_drawer')&&<a href="/reception-transactions">Open verified Reception drawer summary</a>}
       </div>
     </>}
     {data?.mode==='owner'&&<>
       <section className={styles.card}><h2>Pending confirmation</h2><p>Check the original receipt and cash evidence before confirming. Staff evidence alone does not post money.</p>
-        {data.entries.length===0?<p>No receipts awaiting review.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.date} · {r.account_label} · {r.receipt_no}</span><span>{r.staff} · {r.note}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<button disabled={busy} onClick={()=>openReview(r)}>Review</button></article>)}
+        {data.entries.length===0?<p>No receipts awaiting review.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.date} · {r.account_label} · {r.receipt_no}</span><span>{r.staff} · {r.note}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<button disabled={busy} onClick={()=>openReview(r)}>Review</button></article>)}
       </section>{chosen&&<form className={styles.card} onSubmit={review} aria-label="Independent cash receipt review">
         <h2>Review receipt #{chosen.id}</h2><p>{chosen.category_label} · {chosen.account_label}</p>
         <fieldset disabled={busy} className={styles.fields}>
@@ -105,6 +106,7 @@ function Work({user}) {
           <label className={styles.full}>Review reason<input required maxLength={400} value={reason} onChange={e=>setReason(e.target.value)}/></label>
         </fieldset><button className="primary" disabled={busy||!decision||!reason||(decision==='approve'&&(!proof||!proofAmount||(chosen.category==='pool_sales'&&(proofAdults===''||proofChildren===''))))}>Save review</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setChosen(null)}>Cancel</button>
       </form>}
+      {data.history?.length>0&&<section className={styles.card}><h2>Recent reviews</h2>{data.history.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)} · {readable(r.status)}</strong><span>{r.account_label} · {r.receipt_no}</span><span>Recorded by {r.staff} · {manilaTime(r.captured_at)}</span><span>Reviewed by {r.reviewer||'Unavailable'} · {manilaTime(r.reviewed_at)}</span></article>)}</section>}
       <section className={styles.card}><h2>Category routing</h2>{data.categories.map(c=><div className={styles.entry} key={c.key}><strong>{c.type} · {c.label}</strong><span>{c.workflow==='manual'?'Manual cash only if assigned and mapped':c.workflow}</span></div>)}</section>
     </>}
   </section>
