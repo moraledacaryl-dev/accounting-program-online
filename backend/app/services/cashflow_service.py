@@ -941,8 +941,9 @@ def _create_linked_record(
     return linked, (journal.id if journal else None)
 
 
-def create_money_transaction(db: Session, payload: MoneyTransactionCreate, username: str | None = None, *, commit: bool = True):
-    ensure_default_financial_accounts(db)
+def create_money_transaction(db: Session, payload: MoneyTransactionCreate, username: str | None = None, *, commit: bool = True, ensure_defaults: bool = True):
+    if ensure_defaults:
+        ensure_default_financial_accounts(db)
     external_source = (payload.external_source or '').strip() or None
     external_id = (payload.external_id or '').strip() or None
     if external_source and external_id:
