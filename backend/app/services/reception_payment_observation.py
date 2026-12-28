@@ -28,6 +28,10 @@ from app.services.attachment_security_service import inspect_attachment_content,
 
 MAX_IMAGE = 2 * 1024 * 1024
 ONLINE_METHODS = {'bank_transfer', 'gcash'}
+# Approved display labels only. Actual FinancialAccount IDs/codes are configured
+# separately, verified against _destinations, and never returned to staff.
+FRIENDLY_DESTINATIONS = {'owner_gcash':('Owner GCash','gcash'), 'dad_gcash':("Dad's GCash",'gcash'),
+    'owner_bpi':('Owner BPI','bank_transfer'), 'metrobank':('Metrobank','bank_transfer'), 'pnb':('PNB','bank_transfer')}
 STATUSES = ('unconfirmed', 'discrepancy', 'received_pending_posting', 'linked_existing')
 
 
@@ -39,6 +43,7 @@ class PaymentInput(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     source: Literal['manual', 'pos', 'beds24', 'inventory', 'accounting'] = 'manual'
     issuer_receipt_no: str | None = Field(default=None, max_length=120)
+    reported_destination_key: str | None = Field(default=None, max_length=40)
     online_reference: str | None = Field(default=None, max_length=120)
     missing_reference_reason: str | None = Field(default=None, max_length=1000)
     booking_reference: str | None = Field(default=None, max_length=120)
@@ -58,6 +63,7 @@ class DecisionInput(BaseModel):
     credit_reference: str | None = Field(default=None, max_length=120)
     receiving_account_id: int | None = Field(default=None, gt=0)
     existing_transaction_id: int | None = Field(default=None, gt=0)
+    destination_correction_acknowledged: bool = False
 
 
 def _destinations(db,*,lock=False):
@@ -90,17 +96,56 @@ def _destinations(db,*,lock=False):
     return result
 
 
+def _reported_destinations(db, destinations=None):
+    # Optional source-stage switch; rollout of the new labelled staff workflow
+    # requires all five exact, independently verified distinct account mappings.
+    raw=os.getenv('ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON','')
+    if not raw:
+        return {}
+    try:
+        if len(raw)>4096:
+            raise ValueError()
+        mapping=json.loads(raw,object_pairs_hook=policy._unique_pairs)
+        if not isinstance(mapping,dict) or set(mapping)!=set(FRIENDLY_DESTINATIONS):
+            raise ValueError()
+        verified=destinations if destinations is not None else _destinations(db)
+        out={}
+        for key,value in mapping.items():
+            if not isinstance(value,dict) or set(value)!={'id','code'} or type(value['id']) is not int:
+                raise ValueError()
+            actual=verified.get(value['id'])
+            label,method=FRIENDLY_DESTINATIONS[key]
+            if not actual or actual['code']!=value['code'] or actual['method']!=method:
+                raise ValueError()
+            out[key]=dict(key=key,label=label,method=method,id=actual['id'],code=actual['code'])
+        if len({item['id'] for item in out.values()})!=len(out):
+            raise ValueError()
+        return out
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        raise HTTPException(503,'Reception destination selection is not verified.') from None
+
+
+def staff_destinations(db,user_id):
+    scope=require_payment_scope(db)
+    policy.staff_actor(db,scope,user_id)
+    options=_reported_destinations(db)
+    return dict(required=bool(options),destinations=[dict(key=x['key'],label=x['label'],method=x['method']) for x in options.values()])
+
+
 def owner_destinations(db,user_id):
     scope=require_payment_scope(db)
     policy.reviewer_actor(db,scope,user_id)
-    return list(_destinations(db).values())
+    actual=_destinations(db)
+    aliases={x['id']:x['label'] for x in _reported_destinations(db,actual).values()}
+    return [dict(x,friendly_label=aliases[x['id']]) if x['id'] in aliases else x for x in actual.values()]
 
 
 def require_payment_scope(db):
     if os.getenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED', '').lower() != 'true':
         raise HTTPException(404, 'Reception payment evidence unavailable.')
     scope=policy.require_scope(db)
-    _destinations(db)
+    actual=_destinations(db)
+    _reported_destinations(db,actual)
     return scope
 
 
@@ -217,8 +262,12 @@ def _serialize(row, *, owner=False):
                   booking_reference=row.booking_reference, folio_reference=row.folio_reference, note=row.note,
                   has_photo=bool(row.photo_sha256), status=row.status, revision=row.revision,
                   created_at=row.created_at.isoformat())
+    if row.reported_destination_label:
+        result['reported_destination_label']=row.reported_destination_label
     if owner:
-        result.update(actor_id=row.actor_id, canonical_staff_id=row.canonical_staff_id, actor_display_name=row.actor_display_name,
+        result.update(reported_destination_account_id=row.reported_destination_account_id,
+                      reported_destination_account_code=row.reported_destination_account_code,
+                      actor_id=row.actor_id, canonical_staff_id=row.canonical_staff_id, actor_display_name=row.actor_display_name,
                       has_candidate_duplicate=row.has_candidate_duplicate, reviewer_id=row.reviewer_id,
                       reviewed_at=row.reviewed_at.isoformat() if row.reviewed_at else None,
                       review_reason=row.review_reason,
@@ -243,8 +292,15 @@ def submit_observation(db, user_id, payload):
         raise HTTPException(409, 'Use the original payment in its source app; do not enter it twice.')
     if payload.method not in ONLINE_METHODS:
         raise HTTPException(409, 'Cash capture is held until drawer custody, count and independent review are verified.')
-    if not any(x['method']==payload.method for x in _destinations(db).values()):
+    destinations=_destinations(db)
+    if not any(x['method']==payload.method for x in destinations.values()):
         raise HTTPException(503,'This online payment method is unavailable for review.')
+    aliases=_reported_destinations(db,destinations)
+    reported=aliases.get(payload.reported_destination_key) if payload.reported_destination_key else None
+    if aliases and (not reported or reported['method']!=payload.method):
+        raise HTTPException(422,'Choose the reported receiving account for this payment method.')
+    if not aliases and payload.reported_destination_key:
+        raise HTTPException(503,'Reception destination selection is not verified.')
     _validate_date(payload.payment_date)
     online, receipt = _ref(payload.online_reference), _ref(payload.issuer_receipt_no)
     missing_reason = _clean(payload.missing_reference_reason)
@@ -256,6 +312,8 @@ def submit_observation(db, user_id, payload):
                      amount=format(payload.amount, '.2f'), online_reference=online,
                      receipt=receipt, missing_reason=missing_reason, booking_reference=_clean(payload.booking_reference),
                      folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_sha=photo_sha)
+    if reported:
+        canonical['reported_destination']={k:reported[k] for k in ('key','label','id','code')}
     fingerprint = _key(canonical)
     def prior():
         return db.execute(select(Observation).where(
@@ -272,6 +330,10 @@ def submit_observation(db, user_id, payload):
                  _other_observation_candidates(db, (online, receipt)))
     row = Observation(actor_id=user_id, canonical_staff_id=staff_id, actor_display_name=actor_name, request_key=request_key,
                       payload_hash=fingerprint, business_date=payload.payment_date, method=payload.method,
+                      reported_destination_key=reported['key'] if reported else None,
+                      reported_destination_label=reported['label'] if reported else None,
+                      reported_destination_account_id=reported['id'] if reported else None,
+                      reported_destination_account_code=reported['code'] if reported else None,
                       amount=payload.amount, issuer_receipt_no=receipt, online_reference=online,
                       online_key=online_key, receipt_key=receipt_key,
                       normalized_online_reference=_normalized_ref(online),normalized_receipt_no=_normalized_ref(receipt),
@@ -322,7 +384,11 @@ def _credit_fields(db,row, decision):
     destination=_destinations(db,lock=True).get(decision.receiving_account_id)
     if not destination or destination['method']!=row.method:
         raise HTTPException(422,'Choose an eligible receiving account for this payment method.')
-    return ref,destination
+    mismatch=row.reported_destination_account_id is not None and (
+        row.reported_destination_account_id!=destination['id'] or row.reported_destination_account_code!=destination['code'])
+    if mismatch and not decision.destination_correction_acknowledged:
+        raise HTTPException(409,'Reported receiving account differs. Acknowledge the independently verified correction.')
+    return ref,destination,mismatch
 
 
 def review_observation(db, user_id, observation_id, decision):
@@ -342,12 +408,15 @@ def review_observation(db, user_id, observation_id, decision):
                   revision=row.revision+1)
     if decision.action == 'flag':
         values['status'] = 'discrepancy'
-        if decision.existing_transaction_id or decision.credit_reference or decision.credit_date or decision.credit_amount or decision.receiving_account_id:
+        if decision.existing_transaction_id or decision.credit_reference or decision.credit_date or decision.credit_amount or decision.receiving_account_id or decision.destination_correction_acknowledged:
             raise HTTPException(422, 'A discrepancy flag does not confirm or link funds.')
     elif decision.action == 'confirm_online_credit':
         if decision.existing_transaction_id:
             raise HTTPException(422, 'Use Link existing payment, not confirmation, for an existing transaction.')
-        ref,destination = _credit_fields(db,row, decision)
+        ref,destination,mismatch = _credit_fields(db,row, decision)
+        if mismatch:
+            reason += ' [Owner independently corrected reported receiving account.]'
+            values['review_reason']=reason
         if (_reference_candidates(db, (ref, row.issuer_receipt_no)) or
                 _other_observation_candidates(db, (ref, row.issuer_receipt_no), row.id)):
             raise HTTPException(409, 'Possible existing source payment. Do not confirm twice; review or link the original.')
@@ -356,7 +425,10 @@ def review_observation(db, user_id, observation_id, decision):
                       verified_credit_reference=ref, normalized_credit_reference=_normalized_ref(ref), verified_credit_key=key,
                       verified_receiving_account_id=destination['id'],verified_receiving_account_code=destination['code'])
     elif decision.action == 'link_existing':
-        ref,destination = _credit_fields(db,row, decision)
+        ref,destination,mismatch = _credit_fields(db,row, decision)
+        if mismatch:
+            reason += ' [Owner independently corrected reported receiving account.]'
+            values['review_reason']=reason
         tx = db.get(MoneyTransaction, decision.existing_transaction_id) if decision.existing_transaction_id else None
         if not tx or tx.direction != 'in' or tx.status not in {'posted','approved'} or tx.is_reversed:
             raise HTTPException(422, 'Select an existing, unreversed incoming payment.')

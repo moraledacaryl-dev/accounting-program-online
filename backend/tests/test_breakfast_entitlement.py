@@ -119,13 +119,17 @@ def test_populated_breakfast_migration_preserves_legacy(tmp_path):
     migrate('0020_breakfast_preselection')
     with sqlite3.connect(path) as c:
         assert c.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='reception_payment_observations'").fetchone()[0]==0
+    migrate('0021_reception_payment_evidence')
+    with sqlite3.connect(path) as c:
+        assert 'reported_destination_key' not in {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
     migrate('head')
     with sqlite3.connect(path) as c:
+        assert {'reported_destination_key','reported_destination_label','reported_destination_account_id','reported_destination_account_code'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
         assert {'verified_receiving_account_id','verified_receiving_account_code','normalized_credit_reference'} <= {row[1] for row in c.execute('PRAGMA table_info(reception_payment_observations)')}
         assert c.execute('SELECT COUNT(*) FROM reception_payment_observations').fetchone()[0]==0
         assert c.execute('SELECT COUNT(*) FROM reception_payment_decisions').fetchone()[0]==0
         assert before==(c.execute('SELECT * FROM bookings').fetchall(),c.execute('SELECT * FROM room_breakfast_logs').fetchall())
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0021_reception_payment_evidence'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0022_payment_destination_labels'
         assert all(c.execute('SELECT COUNT(*) FROM '+name).fetchone()[0]==0 for name in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots','breakfast_plan_slots'))
 
 @pytest.mark.parametrize('legacy_date_kind',['timestamp','unknown'])
