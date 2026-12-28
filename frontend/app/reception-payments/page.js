@@ -45,6 +45,8 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   const [form,setForm]=useState(blank);
   const [file,setFile]=useState(null);
   const [poolFile,setPoolFile]=useState(null);
+  const [laterCandidate,setLaterCandidate]=useState(''),[laterReason,setLaterReason]=useState('');
+  const laterRequest=useRef(null);
   const [requestKey,setRequestKey]=useState('');
   const [detail,setDetail]=useState(null);
   const [detailError,setDetailError]=useState('');
@@ -61,7 +63,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
     listRequest.current+=1; detailRequest.current+=1;
     allowedRef.current=false; saving.current=false;
     setAccess(null);setRows([]);setError('');setNotice('');setFormOpen(false);setDetail(null);
-    setFile(null);setPoolFile(null);setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setStaffDestinationScope(null);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
+    setFile(null);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setStaffDestinationScope(null);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
   },[actorKey]);
 
   const reload=useCallback(async()=>{
@@ -87,7 +89,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   useEffect(()=>{reload();},[reload]);
 
   const closeForm=useCallback(()=>{setFormOpen(false);setFile(null);setDetailError('');},[]);
-  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);setPoolFile(null);setDestinations([]);},[]);
+  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setDestinations([]);},[]);
   function openForm(){
     if(!ready||owner||saving.current)return;
     setForm(blank());setRequestKey(crypto.randomUUID());setFile(null);setDetailError('');setNotice('');setFormOpen(true);
@@ -130,7 +132,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
   async function openReview(row){
     if(!ready||!owner||saving.current)return;
     const key=actorKey,seq=++detailRequest.current;
-    setDetail(null);setDecision(EMPTY_DECISION);setPoolFile(null);setDestinations([]);setDetailError('');setNotice('');
+    setDetail(null);setDecision(EMPTY_DECISION);setPoolFile(null);setLaterCandidate('');setLaterReason('');laterRequest.current=null;setDestinations([]);setDetailError('');setNotice('');
     try {
       const [result,allowedAccounts]=await Promise.all([evidenceRequest(PATH+'/owner/'+encodeURIComponent(row.id)),evidenceRequest(PATH+'/owner/destinations')]);
       if(seq===detailRequest.current&&currentActor.current===key){setDetail(result);setDestinations(Array.isArray(allowedAccounts)?allowedAccounts:[]);}
@@ -161,6 +163,21 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
       if(currentActor.current!==key)return;
       closeDetail();setNotice(decision.action==='confirm_online_credit'?'Credit confirmed; accounting posting is still pending.':decision.action==='link_existing'?'Linked to the existing payment. No new payment created.':'Discrepancy recorded.');reload();
     }catch(e){if(currentActor.current===key)setDetailError(e.message||'Could not review. Refresh and try again.');}
+    finally{if(currentActor.current===key){saving.current=false;setBusy(false);}}
+  }
+  async function saveLaterLink(e){
+    e.preventDefault();
+    if(!visible||!ready||!owner||!detail?.pool_later_link_available||saving.current||!laterCandidate||!laterReason.trim())return;
+    saving.current=true;setBusy(true);setDetailError('');
+    const key=actorKey;
+    try{
+      const payload={expected_revision:detail.revision,existing_transaction_id:Number(laterCandidate),reason:laterReason.trim()};
+      const signature=JSON.stringify(payload);
+      if(laterRequest.current?.signature!==signature)laterRequest.current={signature,key:crypto.randomUUID()};
+      const result=await evidenceRequest(PATH+'/owner/'+encodeURIComponent(detail.id)+'/pool-link-canonical',{method:'POST',body:JSON.stringify({...payload,request_key:laterRequest.current.key})});
+      if(currentActor.current!==key)return;
+      closeDetail();setNotice(result.pool_evidence_status==='verified_linked'?'Linked to the posted Pool payment. No payment was created.':'Link recorded; source needs review.');reload();
+    }catch(e){if(currentActor.current===key)setDetailError(e.message||'Could not link. Check the existing payment before retrying.');}
     finally{if(currentActor.current===key){saving.current=false;setBusy(false);}}
   }
   if(!ready)return <section className="section"><h1>Payment evidence</h1><p role="status">{loading||access===null?'Checking access…':'This work area is unavailable for your account.'}</p>{access!==null&&<button type="button" className="secondary" onClick={reload}>Check again</button>}</section>;
@@ -224,7 +241,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
       </form>
     </Drawer>}
     {owner&&<Drawer open={visible&&!!detail} onClose={closeDetail} title="Payment confirmation" description="Verify the actual received credit. Confirmation does not post or settle an account." size="large" busy={busy}
-      dirty={JSON.stringify(decision)!==JSON.stringify(EMPTY_DECISION)} footer={!terminal?<button type="submit" form="payment-review-form" disabled={busy}>Save review</button>:null}>
+      dirty={!!poolFile||!!laterCandidate||!!laterReason||JSON.stringify(decision)!==JSON.stringify(EMPTY_DECISION)} footer={!terminal?<button type="submit" form="payment-review-form" disabled={busy}>Save review</button>:null}>
       {detail&&<>
         {!!detailError&&<p className="error-text" role="alert">{detailError}</p>}
         <section className={"card "+styles.evidenceDetail}><strong>{money(detail.amount)} · {METHODS[detail.method]}</strong><p>{detail.payment_date} · {detail.actor_display_name||detail.canonical_staff_id}</p>
@@ -252,6 +269,7 @@ function PaymentsWorkspace({user, evidenceRequest, signOut, visible}){
         </form>}
         {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}{item.receiving_account_code?' · '+item.receiving_account_code:''}</li>)}</ul></section>}
         {terminal&&<p role="status">{STATUS[detail.status]}</p>}
+        {detail.pool_later_link_available&&<section className="card stack"><h3>Link posted Pool payment</h3><p>The original Pool receipt and credit are already checked. Select the matching posted payment; no new payment is created.</p>{detail.existing_payment_candidates?.some(item=>['posted','approved'].includes(item.status)&&item.method===detail.method)?<form className="stack" onSubmit={saveLaterLink}><label>Posted payment<select required value={laterCandidate} onChange={e=>setLaterCandidate(e.target.value)}><option value="">Choose the existing payment</option>{detail.existing_payment_candidates.filter(item=>['posted','approved'].includes(item.status)&&item.method===detail.method).map(item=><option key={item.id} value={item.id}>#{item.id} · {money(item.amount)} · {item.payment_date} · {item.reference}</option>)}</select></label><label>Link review note<textarea required maxLength={2000} value={laterReason} onChange={e=>setLaterReason(e.target.value)}/></label><button type="submit" disabled={busy}>Link existing posted payment</button></form>:<p role="status">No posted candidate found. Keep this credit pending until the original payment is posted.</p>}<a href="/cashflow/ledger">Open Accounting ledger</a></section>}
         {detail.verified_credit_reference&&<p className={styles.evidenceDetail}>Verified credit: {detail.verified_credit_reference}</p>}
         {detail.receiving_account_code&&<p>Receiving account: {detail.receiving_account_code}</p>}
         {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>}
