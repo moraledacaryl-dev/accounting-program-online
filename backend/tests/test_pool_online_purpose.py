@@ -103,6 +103,18 @@ def test_exact_link_requires_explicit_pool_taxonomy_and_unique_credit(context,mo
         assert report['methods']['gcash']['verified_adults']==3 and report['methods']['gcash']['verified_children']==2
         assert report['methods']['gcash']['verified_centavos']==25025 and report['complete'] is False
         assert db.query(MoneyTransaction).count()==1
+        # A conflicting receipt photo appearing in the CASH proof store later
+        # cannot be counted twice. Fictional conflicting persisted evidence.
+        from app.models.pool_cash_certification import PoolFirstEntryEvidence
+        online_proof=db.query(PoolOnlineFirstEntryEvidence).one()
+        conflict=PoolFirstEntryEvidence(transaction_id=tx.id,owner_id=12,account_id=501,business_date=DAY,
+            window_key=DAY+':pool',request_key='bbbbbbbb-0000-4000-8000-000000000001',content_hash='a'*64,
+            source_hash='b'*64,evidence_json='{}',photo_mime='image/png',photo_sha256=online_proof.photo_sha256,
+            photo_bytes=online_proof.photo_bytes,verified_at=online_proof.verified_at)
+        db.add(conflict);db.commit()
+        assert c.get(P+'/owner/pool-report/'+DAY).json()['methods']['gcash']['verified_centavos'] is None
+        db.delete(conflict);db.commit()
+        assert c.get(P+'/owner/pool-report/'+DAY).json()['methods']['gcash']['verified_centavos']==25025
         tx.is_reversed=True;db.commit()
         assert c.get(P+'/owner/pool-report/'+DAY).json()['methods']['gcash']['verified_centavos'] is None
         assert c.get(P+'/owner/'+str(rid)).json()['pool_evidence_status']=='held'
