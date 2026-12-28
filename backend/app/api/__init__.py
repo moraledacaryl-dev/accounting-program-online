@@ -126,3 +126,6 @@ api_router.include_router(reception_payment_observations_router, prefix='/recept
 
 from app.api.cash_custody import router as cash_custody_router
 api_router.include_router(cash_custody_router,prefix='/cash-custody',tags=['cash-custody'])
+
+from app.api.account_setup import router as account_setup_router
+api_router.include_router(account_setup_router,prefix='/account-setup',tags=['owner-account-setup'])
