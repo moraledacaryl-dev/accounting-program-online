@@ -143,6 +143,13 @@ def other_evidence(db,row,dest,pool_mappings):
             'reference_no','module','category','subcategory','level3_item','status','is_reversed','reversed_from_id','posted_at','notes')}})
 
 
+def check_cash_reference(db, tx):
+    # Exclude only this receipt's own ledger entry. A settlement, folio or
+    # upstream payment can reuse the reference without another cash entry.
+    require(not payment._reference_candidates(db, (tx.reference_no,), exclude_tx_id=tx.id),
+            'Another source uses this Pool cash receipt. Review the original before closing.')
+
+
 def build_source(db,user,day,lock=False):
     ctx,dest,taxonomy,scope=complete_scope(db,user,day,lock=lock)
     w=ctx[3];account=ctx[1]
@@ -155,6 +162,7 @@ def build_source(db,user,day,lock=False):
     members=[]
     for tx,marker in cash.scoped_rows(db,day,account,ctx[4]):
         if tx.status=='cancelled' and not tx.approved_by and not tx.posted_at:continue
+        check_cash_reference(db, tx)
         proof=db.execute(select(CashEntry).where(CashEntry.transaction_id==tx.id)).scalar_one_or_none()
         require(proof is not None)
         first=cash.read_entry(db,proof,tx,marker,w,ctx[5]);a=first.approval
