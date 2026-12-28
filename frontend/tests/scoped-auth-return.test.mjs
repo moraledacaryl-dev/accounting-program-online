@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {passwordChangePath, receptionReturnPath, safeReturnPath} from '../lib/authReturn.js';
 globalThis.window = {location:{origin:'https://fictional.invalid'}};
 
-for (const path of ['/breakfast-planning', '/reception-transactions']) {
+for (const path of ['/breakfast-planning', '/reception-transactions', '/reception-payments']) {
   test('first sign-in keeps the exact local task ' + path, () => {
     const change = new URL(passwordChangePath(path),window.location.origin);
     assert.equal(change.pathname,'/change-password');
@@ -12,8 +12,8 @@ for (const path of ['/breakfast-planning', '/reception-transactions']) {
     assert.equal(safeReturnPath(path),path);
   });
 }
-test('payment, unrelated routes and non-local destinations cannot be carried through setup',()=>{
-  for (const next of [undefined,'','/reception-payments','/bookings','/login','/change-password',
+test('Unrelated routes and non-local destinations cannot be carried through setup',()=>{
+  for (const next of [undefined,'','/reception-payments?booking=123','/reception-payments#review','/bookings','/login','/change-password',
     '//unrelated.invalid','https://unrelated.invalid','/breakfast-planning?room=201','/reception-transactions#drawer','/breakfast-planning-old','/breakfast-planning/extra']) {
     assert.equal(passwordChangePath(next),'/change-password');
     assert.equal(receptionReturnPath(next),null);
