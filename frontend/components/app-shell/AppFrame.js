@@ -45,10 +45,10 @@ export default function AppFrame({ children }) {
     );
   }
 
-  // Reception is a direct-entry, independently authorized read-only surface.
-  // Keep the standard authentication guard, but do not offer Accounting's
-  // general navigation or header actions from this workflow.
-  if (pathname === '/reception-transactions') {
+  // Reception drawer and staff payment evidence are direct-entry surfaces.
+  // Owner payment review retains the familiar Accounting shell. All staff
+  // evidence access is decided independently by the server, not this layout.
+  if (pathname === '/reception-transactions' || (pathname === '/reception-payments' && user?.role !== 'owner')) {
     return (
       <>
         <AccessibilityEnhancer />

@@ -1,0 +1,245 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Drawer from '../../components/ui/Drawer';
+import { useAppShell } from '../../components/app-shell/AppShellContext';
+import { API_BASE, request } from '../../lib/api';
+import { todayISO } from '../cashflow/shared';
+import styles from './reception-payments.module.css';
+
+const PATH='/reception-payment-observations';
+const PAGE_SIZE=25;
+const STATUS={
+  unconfirmed:'Awaiting confirmation',
+  discrepancy:'Discrepancy',
+  received_pending_posting:'Received • posting pending',
+  linked_existing:'Linked to existing payment',
+};
+const METHODS={gcash:'GCash',bank_transfer:'Bank transfer'};
+const SOURCE_LINKS={pos:[process.env.NEXT_PUBLIC_POS_APP_URL||'https://pos.hiddenoasis.app','Open POS'],beds24:['https://beds24.com/control2.php','Open Beds24'],inventory:[process.env.NEXT_PUBLIC_INVENTORY_APP_URL||'https://inventory.hiddenoasis.app','Open Inventory'],accounting:['/cashflow/ledger','Open Accounting']};
+const EMPTY_FILTERS={status:'',method:'',start:'',end:''};
+const EMPTY_DECISION={action:'confirm_online_credit',reason:'',credit_date:'',credit_amount:'',credit_reference:'',receiving_account_id:'',existing_transaction_id:''};
+const money=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(Number(v));
+const blank=()=>({payment_date:todayISO(),method:'gcash',amount:'',source:'manual',issuer_receipt_no:'',online_reference:'',missing_reference_reason:'',booking_reference:'',folio_reference:'',note:''});
+const photoHref=(id,owner)=>API_BASE+PATH+'/'+encodeURIComponent(id)+'/photo'+(owner?'?owner_view=true':'');
+const optional=v=>v.trim()||null;
+const query=(filters,offset)=>new URLSearchParams({...Object.fromEntries(Object.entries(filters).filter(([,v])=>v)),offset:String(offset),limit:String(PAGE_SIZE)}).toString();
+const toB64=file=>new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onerror=()=>reject(new Error('Could not read the selected photo.'));
+  reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+  reader.readAsDataURL(file);
+});
+
+export default function ReceptionPaymentsPage(){
+  const {user}=useAppShell();
+  const owner=user?.role==='owner';
+  const actorKey=user?.id!=null?String(user.id)+':'+user.role:'';
+  const [access,setAccess]=useState(null);
+  const [rows,setRows]=useState([]);
+  const [filters,setFilters]=useState(EMPTY_FILTERS);
+  const [offset,setOffset]=useState(0);
+  const [loading,setLoading]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [formOpen,setFormOpen]=useState(false);
+  const [form,setForm]=useState(blank);
+  const [file,setFile]=useState(null);
+  const [requestKey,setRequestKey]=useState('');
+  const [detail,setDetail]=useState(null);
+  const [detailError,setDetailError]=useState('');
+  const [decision,setDecision]=useState(EMPTY_DECISION);
+  const [destinations,setDestinations]=useState([]);
+  const [busy,setBusy]=useState(false);
+  const listRequest=useRef(0),detailRequest=useRef(0),saving=useRef(false),currentActor=useRef(actorKey);
+  const actorChanged=currentActor.current!==actorKey;
+  currentActor.current=actorKey;
+  const ready=access===actorKey&&!!actorKey&&!actorChanged;
+  const allowedRef=useRef(false);
+  useEffect(()=>{
+    listRequest.current+=1; detailRequest.current+=1;
+    allowedRef.current=false; saving.current=false;
+    setAccess(null);setRows([]);setError('');setNotice('');setFormOpen(false);setDetail(null);
+    setFile(null);setRequestKey('');setForm(blank());setDecision(EMPTY_DECISION);setDestinations([]);setBusy(false);setOffset(0);setFilters(EMPTY_FILTERS);
+  },[actorKey]);
+
+  const reload=useCallback(async()=>{
+    if(!actorKey)return;
+    const seq=++listRequest.current;
+    setLoading(true);setError('');
+    try {
+      const result=await request(PATH+(owner?'/owner':'/own')+'?'+query(filters,offset));
+      if(seq!==listRequest.current||currentActor.current!==actorKey)return;
+      if(!Array.isArray(result))throw new Error('Payment evidence response unavailable.');
+      allowedRef.current=true;setAccess(actorKey);setRows(result);
+    }catch(e){
+      if(seq!==listRequest.current||currentActor.current!==actorKey)return;
+      setRows([]);
+      // Only an exact successful server check can open this page.
+      if([401,403,404,503].includes(e.status)||!allowedRef.current){
+        allowedRef.current=false;setAccess('denied:'+actorKey);setFormOpen(false);setDetail(null);
+      }
+      setError('Payment evidence is unavailable for this account or connection.');
+    }finally{if(seq===listRequest.current&&currentActor.current===actorKey)setLoading(false);}
+  },[actorKey,owner,filters,offset]);
+  useEffect(()=>{reload();},[reload]);
+
+  const closeForm=useCallback(()=>{setFormOpen(false);setFile(null);setDetailError('');},[]);
+  const closeDetail=useCallback(()=>{detailRequest.current+=1;setDetail(null);setDetailError('');setDecision(EMPTY_DECISION);setDestinations([]);},[]);
+  function openForm(){
+    if(!ready||owner||saving.current)return;
+    setForm(blank());setRequestKey(crypto.randomUUID());setFile(null);setDetailError('');setNotice('');setFormOpen(true);
+  }
+  function setField(name,value){setForm(old=>({...old,[name]:value}));}
+  function updateDecision(name,value){setDecision(old=>({...old,[name]:value}));}
+  function selectFile(event){
+    const picked=event.target.files?.[0];
+    if(!picked){setFile(null);return;}
+    if(!['image/jpeg','image/png'].includes(picked.type)||picked.size>2*1024*1024){
+      event.target.value='';setFile(null);setDetailError('Choose a JPEG or PNG photo up to 2 MB.');return;
+    }
+    setFile(picked);setDetailError('');
+  }
+  async function submit(e){
+    e.preventDefault();
+    if(!ready||owner||saving.current||form.source!=='manual'||!requestKey)return;
+    if(!form.online_reference.trim()&&(!file||!form.missing_reference_reason.trim())){
+      setDetailError('Add a receipt photo and explain why the online reference is missing.');return;
+    }
+    saving.current=true;setBusy(true);setDetailError('');setNotice('');
+    const key=actorKey;
+    try {
+      const data=file?await toB64(file):null;
+      if(currentActor.current!==key)return;
+      await request(PATH+'/submit',{method:'POST',body:JSON.stringify({
+        request_key:requestKey,payment_date:form.payment_date,method:form.method,amount:form.amount,source:form.source,
+        issuer_receipt_no:optional(form.issuer_receipt_no),online_reference:optional(form.online_reference),
+        missing_reference_reason:form.online_reference.trim()?null:optional(form.missing_reference_reason),
+        booking_reference:optional(form.booking_reference),folio_reference:optional(form.folio_reference),
+        note:optional(form.note),photo_mime:file?.type||null,photo_base64:data,
+      })});
+      if(currentActor.current!==key)return;
+      setFormOpen(false);setRequestKey('');setFile(null);setNotice('Saved for owner review. Not yet confirmed.');reload();
+    }catch(e){if(currentActor.current===key)setDetailError(e.message||'Could not save. Check your existing entries before retrying.');}
+    finally{if(currentActor.current===key){saving.current=false;setBusy(false);}}
+  }
+  async function openReview(row){
+    if(!ready||!owner||saving.current)return;
+    const key=actorKey,seq=++detailRequest.current;
+    setDetail(null);setDecision(EMPTY_DECISION);setDestinations([]);setDetailError('');setNotice('');
+    try {
+      const [result,allowedAccounts]=await Promise.all([request(PATH+'/owner/'+encodeURIComponent(row.id)),request(PATH+'/owner/destinations')]);
+      if(seq===detailRequest.current&&currentActor.current===key){setDetail(result);setDestinations(Array.isArray(allowedAccounts)?allowedAccounts:[]);}
+    }catch(e){if(seq===detailRequest.current&&currentActor.current===key)setError(e.message||'Could not open this payment.');}
+  }
+  async function saveDecision(e){
+    e.preventDefault();
+    if(!ready||!owner||!detail||saving.current)return;
+    saving.current=true;setBusy(true);setDetailError('');
+    const key=actorKey;
+    const checking=decision.action!=='flag';
+    try {
+      await request(PATH+'/owner/'+encodeURIComponent(detail.id)+'/review',{method:'POST',body:JSON.stringify({
+        expected_revision:detail.revision,action:decision.action,reason:decision.reason,
+        credit_date:checking?decision.credit_date:null,credit_amount:checking?decision.credit_amount:null,
+        credit_reference:checking?decision.credit_reference:null,
+        receiving_account_id:checking?Number(decision.receiving_account_id):null,
+        existing_transaction_id:decision.action==='link_existing'?Number(decision.existing_transaction_id):null,
+      })});
+      if(currentActor.current!==key)return;
+      closeDetail();setNotice(decision.action==='confirm_online_credit'?'Credit confirmed; accounting posting is still pending.':decision.action==='link_existing'?'Linked to the existing payment. No new payment created.':'Discrepancy recorded.');reload();
+    }catch(e){if(currentActor.current===key)setDetailError(e.message||'Could not review. Refresh and try again.');}
+    finally{if(currentActor.current===key){saving.current=false;setBusy(false);}}
+  }
+  if(!ready)return <section className="section"><h1>Payment evidence</h1><p role="status">{loading||access===null?'Checking access…':'This work area is unavailable for your account.'}</p>{access!==null&&<button type="button" className="secondary" onClick={reload}>Check again</button>}</section>;
+
+  const setFilter=(k,v)=>{setFilters(old=>({...old,[k]:v}));setOffset(0);};
+  const terminal=detail&&['received_pending_posting','linked_existing'].includes(detail.status);
+  return <div className={'stack '+styles.workspace}>
+    <section className="section">
+      <div className="section-title-row">
+        <div><h1>{owner?'Pending Confirmation':'My payment evidence'}</h1>
+          <p className="muted">{owner?'Check actual bank and GCash credits before confirming.':'Enter payments not already recorded in another app.'}</p></div>
+        {!owner&&<button type="button" onClick={openForm}>Record payment</button>}
+      </div>
+      {!!notice&&<p role="status" className="success-text">{notice}</p>}
+      {!!error&&<p role="alert" className="error-text">{error}</p>}
+    </section>
+    <section className="section">
+      <div className={styles.filters}>
+        <label>Status<select aria-label="Status filter" value={filters.status} onChange={e=>setFilter('status',e.target.value)}><option value="">All statuses</option>{Object.entries(STATUS).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+        <label>Method<select aria-label="Method filter" value={filters.method} onChange={e=>setFilter('method',e.target.value)}><option value="">All methods</option>{Object.entries(METHODS).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+        <label>From<input aria-label="From date" type="date" value={filters.start} onChange={e=>setFilter('start',e.target.value)}/></label>
+        <label>To<input aria-label="To date" type="date" value={filters.end} onChange={e=>setFilter('end',e.target.value)}/></label>
+        <button type="button" className="secondary" onClick={reload}>Refresh</button>
+      </div>
+      {loading?<p role="status" className="muted">Loading evidence…</p>:rows.length===0?<p className="muted">No matching payment evidence.</p>:
+        <div className="table-wrap" role="region" aria-label="Payment evidence register" tabIndex={0}>
+        <table className="table"><thead><tr><th>Date</th><th>Payment</th><th>References</th>{owner&&<th>Reported by</th>}<th>Status</th><th>Actions</th></tr></thead>
+          <tbody>{rows.map(row=><tr key={row.id}>
+            <td>{row.payment_date}</td><td className={styles.amount}><strong>{money(row.amount)}</strong><div className="small muted">{METHODS[row.method]||row.method}</div></td>
+            <td className={styles.reference}>{row.online_reference||'No online reference'}{row.issuer_receipt_no&&<div className="small muted">Receipt {row.issuer_receipt_no}</div>}{row.booking_reference&&<div className="small muted">Booking {row.booking_reference}</div>}</td>
+            {owner&&<td className={styles.reference}>{row.actor_display_name||row.canonical_staff_id}</td>}
+            <td><span className="badge">{STATUS[row.status]||'Unavailable'}</span></td>
+            <td>{owner?<button type="button" className="secondary" onClick={()=>openReview(row)}>{['linked_existing','received_pending_posting'].includes(row.status)?'View':'Review'}</button>:row.has_photo?<a className="button-link secondary-link" href={photoHref(row.id,false)}>Photo</a>:<span className="muted">—</span>}</td>
+          </tr>)}</tbody></table></div>}
+      <div className="row wrap" style={{justifyContent:'flex-end',marginTop:12}}>
+        <button type="button" className="secondary" disabled={!offset||loading} onClick={()=>setOffset(x=>Math.max(0,x-PAGE_SIZE))}>Previous</button>
+        <button type="button" className="secondary" disabled={rows.length<PAGE_SIZE||loading} onClick={()=>setOffset(x=>x+PAGE_SIZE)}>Next</button>
+      </div>
+    </section>
+    {!owner&&<Drawer open={formOpen} onClose={closeForm} title="Record payment" description="Save evidence for the owner. Do not enter a payment twice." size="large" busy={busy}
+      dirty={!!file||JSON.stringify(form)!==JSON.stringify(blank())} footer={<button type="submit" form="reception-payment-form" disabled={busy||form.source!=='manual'}>Save for review</button>}>
+      {!!detailError&&<p className="error-text" role="alert">{detailError}</p>}
+      <form id="reception-payment-form" className="stack" onSubmit={submit}>
+        <label>Where was this payment recorded?<select aria-label="Payment source" value={form.source} onChange={e=>setField('source',e.target.value)}><option value="manual">Not recorded yet</option><option value="pos">POS</option><option value="beds24">Beds24</option><option value="inventory">Inventory</option><option value="accounting">Accounting</option></select></label>
+        {form.source!=='manual'?<div className="stack"><p role="status">Open the original payment in that app. No new record is needed.</p><a href={SOURCE_LINKS[form.source][0]} className="button-link secondary-link" target="_blank" rel="noopener noreferrer">{SOURCE_LINKS[form.source][1]}</a></div>:<>
+        <div className="form-grid">
+          <label>Payment date<input aria-label="Payment date" type="date" value={form.payment_date} required onChange={e=>setField('payment_date',e.target.value)}/></label>
+          <label>Amount (PHP)<input aria-label="Amount (PHP)" type="number" min="0.01" step="0.01" value={form.amount} required onChange={e=>setField('amount',e.target.value)}/></label>
+          <label>Method<select aria-label="Payment method" value={form.method} onChange={e=>setField('method',e.target.value)}><option value="gcash">GCash</option><option value="bank_transfer">Bank transfer</option><option value="cash" disabled aria-disabled="true">Cash (not available yet)</option></select></label>
+          <label>Receipt number (if issued)<input aria-label="Receipt number" maxLength={120} value={form.issuer_receipt_no} onChange={e=>setField('issuer_receipt_no',e.target.value)}/></label>
+          <label>Online reference<input aria-label="Online reference" maxLength={120} value={form.online_reference} onChange={e=>setField('online_reference',e.target.value)}/></label>
+          <label>Booking reference (if applicable)<input aria-label="Booking reference" maxLength={120} value={form.booking_reference} onChange={e=>setField('booking_reference',e.target.value)}/></label>
+          <label>Folio reference (if applicable)<input aria-label="Folio reference" maxLength={120} value={form.folio_reference} onChange={e=>setField('folio_reference',e.target.value)}/></label>
+          <label>Receipt photo {!form.online_reference.trim()?'(required)':'(if available)'}<input aria-label="Receipt photo" type="file" accept="image/png,image/jpeg" required={!form.online_reference.trim()&&!file} onChange={selectFile}/></label>
+        </div>
+        {!form.online_reference.trim()&&<label>Why is the online reference missing?<textarea aria-label="Missing reference reason" required maxLength={1000} value={form.missing_reference_reason} onChange={e=>setField('missing_reference_reason',e.target.value)}/></label>}
+        <label>Notes<textarea aria-label="Notes" maxLength={1000} value={form.note} onChange={e=>setField('note',e.target.value)}/></label>
+        </>}
+      </form>
+    </Drawer>}
+    {owner&&<Drawer open={!!detail} onClose={closeDetail} title="Payment confirmation" description="Verify the actual received credit. Confirmation does not post or settle an account." size="large" busy={busy}
+      dirty={JSON.stringify(decision)!==JSON.stringify(EMPTY_DECISION)} footer={!terminal?<button type="submit" form="payment-review-form" disabled={busy}>Save review</button>:null}>
+      {detail&&<>
+        {!!detailError&&<p className="error-text" role="alert">{detailError}</p>}
+        <section className={"card "+styles.evidenceDetail}><strong>{money(detail.amount)} · {METHODS[detail.method]}</strong><p>{detail.payment_date} · {detail.actor_display_name||detail.canonical_staff_id}</p>
+          <p>Online reference: {detail.online_reference||'Not supplied'}</p><p>Receipt: {detail.issuer_receipt_no||'Not supplied'}</p>
+          {detail.booking_reference&&<p>Booking: {detail.booking_reference}</p>}{detail.folio_reference&&<p>Folio: {detail.folio_reference}</p>}
+          {detail.missing_reference_reason&&<p>Missing reference: {detail.missing_reference_reason}</p>}{detail.note&&<p>{detail.note}</p>}
+          {detail.has_photo&&<a className="button-link secondary-link" href={photoHref(detail.id,true)}>Open receipt photo</a>}
+          {detail.has_candidate_duplicate&&<p className="error-text">Possible existing payment. Review its original reference before confirming.</p>}
+        </section>
+        {!terminal&&<form id="payment-review-form" className="stack" onSubmit={saveDecision}>
+          <label>Decision<select aria-label="Decision" value={decision.action} onChange={e=>updateDecision('action',e.target.value)}>
+            <option value="confirm_online_credit">Confirm received credit</option><option value="flag">Flag discrepancy</option><option value="link_existing">Link existing payment</option>
+          </select></label>
+          {decision.action!=='flag'&&<div className="form-grid"><label>Actual credit date<input aria-label="Actual credit date" required type="date" value={decision.credit_date} onChange={e=>updateDecision('credit_date',e.target.value)}/></label>
+            <label>Actual credit amount<input aria-label="Actual credit amount" type="number" min="0.01" step="0.01" required value={decision.credit_amount} onChange={e=>updateDecision('credit_amount',e.target.value)}/></label>
+            <label>Receiving account<select aria-label="Receiving account" required value={decision.receiving_account_id} onChange={e=>updateDecision('receiving_account_id',e.target.value)}><option value="">Choose the verified receiving account</option>{destinations.filter(account=>account.method===detail.method).map(account=><option key={account.id} value={account.id}>{account.name} · {account.code}</option>)}</select></label>
+            <label>Actual credit reference<input aria-label="Actual credit reference" maxLength={120} required value={decision.credit_reference} onChange={e=>updateDecision('credit_reference',e.target.value)}/></label></div>}
+          {decision.action==='link_existing'&&<><label>Existing transaction ID<input aria-label="Existing transaction ID" type="number" min="1" step="1" required value={decision.existing_transaction_id} onChange={e=>updateDecision('existing_transaction_id',e.target.value)}/></label>
+            {!!detail.existing_payment_candidates?.length&&<div className="stack">{detail.existing_payment_candidates.map(item=><button key={item.id} type="button" className={"secondary "+styles.candidate} onClick={()=>updateDecision('existing_transaction_id',String(item.id))}>Use #{item.id} • {money(item.amount)} • {item.payment_date} • {item.reference}</button>)}</div>}
+            <a href="/cashflow/ledger">Open Accounting ledger</a></>}
+          <label>{decision.action==='flag'?'Reason':'Independent credit evidence / review note'}<textarea aria-label="Review reason" required maxLength={2000} value={decision.reason} onChange={e=>updateDecision('reason',e.target.value)}/></label>
+        </form>}
+        {!!detail.review_history?.length&&<section className={"card "+styles.evidenceDetail}><h3>Review history</h3><ul>{detail.review_history.map(item=><li key={item.revision}>{item.action.replaceAll('_',' ')} · {item.reason} · reviewer #{item.reviewer_id}{item.receiving_account_code?' · '+item.receiving_account_code:''}</li>)}</ul></section>}
+        {terminal&&<p role="status">{STATUS[detail.status]}</p>}
+        {detail.verified_credit_reference&&<p className={styles.evidenceDetail}>Verified credit: {detail.verified_credit_reference}</p>}
+        {detail.receiving_account_code&&<p>Receiving account: {detail.receiving_account_code}</p>}
+        {detail.existing_transaction_id&&<p>Existing Accounting payment #{detail.existing_transaction_id} · <a href="/cashflow/ledger">Open ledger</a></p>}
+        {detail.status==='received_pending_posting'&&<a href="/cashflow/ledger">Open Accounting ledger</a>}
+      </>}
+    </Drawer>}
+  </div>;
+}
