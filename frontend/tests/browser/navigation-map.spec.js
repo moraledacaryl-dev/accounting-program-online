@@ -42,7 +42,7 @@ test('inventory includes every static and dynamic page source', () => {
   const sourceRoutes = fs.readdirSync(root, { recursive: true }).filter(p => p.endsWith('page.js')).map(p => '/' + p.replace(/\/page\.js$|^page\.js$/g, '').replace(/\[(id|accountId)\]/g, '1'));
   // Authentication and direct-entry Reception screens intentionally have
   // no sidebar; each has explicit access/navigation coverage below.
-  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/reception-transactions', '/breakfast-planning', '/daily-cash-entry','/cash-custody', '/reception-payments','/pool-cash-proof'];
+  const reviewed = [...Object.values(routeGroups).flat(), '/login', '/change-password', '/reception-transactions', '/breakfast-planning', '/daily-cash-entry','/cash-custody', '/reception-payments','/pool-cash-proof','/pool-day-close'];
   for (const route of sourceRoutes) {
     if (['/workspace/[module]', '/records/[module]'].includes(route)) continue;
     expect(reviewed, `Missing route audit: ${route}`).toContain(route);
