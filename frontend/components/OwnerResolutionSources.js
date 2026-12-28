@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { me, request } from '../../lib/api';
-import { businessDateISO } from '../../lib/businessDate';
+import { me, request } from '../lib/api';
+import { businessDateISO } from '../lib/businessDate';
 
 const SOURCES = [
   { key:'cash', title:'Cash receipt confirmation', href:'/daily-cash-entry', link:'Review original cash receipts' },
