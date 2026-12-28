@@ -98,7 +98,7 @@ function Work({user}) {
       </section>{chosen&&<form className={styles.card} onSubmit={review} aria-label="Independent cash receipt review">
         <h2>Review receipt #{chosen.id}</h2><p>{chosen.category_label} · {chosen.account_label}</p>
         <fieldset disabled={busy} className={styles.fields}>
-          <label>Decision<select value={decision} required onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="approve">Confirm received / paid</option><option value="reject">Do not approve</option></select></label>
+          <label>Decision<select aria-label="Decision" value={decision} required onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="approve">Confirm received / paid</option><option value="reject">Do not approve</option></select></label>
           {decision==='approve'&&<><label>Actual receipt number<input required value={proof} onChange={e=>setProof(e.target.value)}/></label>
           <label>Actual amount (PHP)<input required type="number" min=".01" step=".01" value={proofAmount} onChange={e=>setProofAmount(e.target.value)}/></label>
           {chosen.category==='pool_sales'&&<><label>Verified paid adults<input required type="number" min="0" max="1000" step="1" value={proofAdults} onChange={e=>setProofAdults(e.target.value)}/></label><label>Verified paid children<input required type="number" min="0" max="1000" step="1" value={proofChildren} onChange={e=>setProofChildren(e.target.value)}/></label></>}</>}
