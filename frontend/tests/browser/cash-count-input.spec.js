@@ -31,7 +31,7 @@ test('cash close retains observed values and distinguishes current balance from 
  await expect.poll(()=>saved).toMatchObject({financial_account_id:102,actual_counted:4980,reconciliation_date:'2026-10-31',notes:'Observed amount from the physical count.'});
 });
 
-test('physical cash denomination count posts verified pieces and manual bank remains available',async({page})=>{
+test('physical cash denomination count posts verified pieces and manual bank remains available',async({page},testInfo)=>{
  let saved;
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url());let body=[];
@@ -51,6 +51,7 @@ test('physical cash denomination count posts verified pieces and manual bank rem
  await drawer.getByLabel('₱1,000 bills pieces',{exact:true}).fill('2');
  await drawer.getByLabel('25¢ coins pieces',{exact:true}).fill('3');
  await expect(drawer.getByLabel('Counted Amount',{exact:true})).toHaveValue('2000.75');
+ await page.screenshot({path:testInfo.outputPath('owner-denomination-count.png'),fullPage:true});
  await drawer.getByRole('button',{name:'Save Count'}).click();
  await expect.poll(()=>saved).toMatchObject({financial_account_id:101,actual_counted:2000.75,denomination_counts:{bill_1000:2,coin_025:3}});
 });
