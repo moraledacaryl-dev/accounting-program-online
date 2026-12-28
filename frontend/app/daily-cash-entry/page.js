@@ -11,7 +11,7 @@ const readable=value=>({'pending_approval':'Awaiting owner review','approved':'C
 function Work({user}) {
   const [data,setData]=useState(null),[status,setStatus]=useState('Checking access'),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [account,setAccount]=useState(''),[category,setCategory]=useState(''),[amount,setAmount]=useState(''),[receipt,setReceipt]=useState(''),[note,setNote]=useState(''),[adults,setAdults]=useState(''),[childrenCount,setChildrenCount]=useState('');
-  const [chosen,setChosen]=useState(null),[decision,setDecision]=useState(''),[proof,setProof]=useState(''),[proofAmount,setProofAmount]=useState(''),[reason,setReason]=useState('');
+  const [chosen,setChosen]=useState(null),[decision,setDecision]=useState(''),[proof,setProof]=useState(''),[proofAmount,setProofAmount]=useState(''),[reason,setReason]=useState(''),[proofAdults,setProofAdults]=useState(''),[proofChildren,setProofChildren]=useState('');
   const sequence=useRef(0),working=useRef(false),safe=useRef(true),handoverLocked=useRef(false);
   const scoped=useCallback((path,init={})=>request('/daily-cash-entry'+path,{...init,headers:{...(init.headers||{}),'X-Daily-Cash-Operator':String(user.id)}}),[user.id]);
   const reload=useCallback(async ()=>{
@@ -53,14 +53,14 @@ function Work({user}) {
     }finally{working.current=false;setBusy(false);}
   }
   function openReview(row){
-    setChosen(row);setDecision('');setProof('');setProofAmount('');setReason('');setError('');
+    setChosen(row);setDecision('');setProof('');setProofAmount('');setReason('');setProofAdults('');setProofChildren('');setError('');
   }
   async function review(event){
     event.preventDefault();
     if(working.current||!safe.current||!chosen||!decision||!reason)return;
     working.current=true;setBusy(true);setError('');
     try{
-      await scoped('/owner/'+chosen.id+'/review',{method:'POST',body:JSON.stringify({decision,receipt_no:proof||null,amount:proofAmount||null,reason})});
+      await scoped('/owner/'+chosen.id+'/review',{method:'POST',body:JSON.stringify({decision,receipt_no:proof||null,amount:proofAmount||null,reason,...(decision==='approve'&&chosen.category==='pool_sales'?{pool_adults:Number(proofAdults),pool_children:Number(proofChildren)}:{})})});
       setChosen(null);await reload();setStatus(decision==='approve'?'Receipt confirmed in cash ledger. No automatic journal entry.':'Receipt not approved.');
     }catch(e){setError(e.message);if(e.message?.startsWith('Account changed.')){safe.current=false;setData(null);setStatus('Account changed. Reopen daily cash.');}}
     finally{working.current=false;setBusy(false);}
@@ -78,7 +78,7 @@ function Work({user}) {
     {error&&<p role="alert" className="error-text">{error}</p>}
     {!data&&!handoverLocked.current&&status!=='Signing out'&&<button disabled={busy} onClick={reload} className="secondary">Check access again</button>}
     {data?.mode==='staff'&&<>
-      <form className={styles.card} onSubmit={submit}><h2>Record cash receipt</h2><p>Only cash received or spent outside POS and booking payments. Do not enter those twice.</p>
+      <form className={styles.card} onSubmit={submit}><h2>Record cash receipt</h2><p>Only actual cash received or spent outside POS and booking payments. Pool quantities must relate to today's admissions, not a prepayment. Do not enter anything twice.</p>
         <fieldset disabled={busy||!safe.current} className={styles.fields}>
           <label>Cash account<select required value={account} onChange={e=>{setAccount(e.target.value);setCategory('');}}><option value="">Choose account</option>{accountOptions.map(a=><option key={a.key} value={a.key}>{a.label}</option>)}</select></label>
           <label>Category<select required value={category} disabled={!account||busy} onChange={e=>setCategory(e.target.value)}><option value="">Choose category</option>{categories.map(c=><option key={c.key} value={c.key}>{c.type} · {c.label}</option>)}</select></label>
@@ -100,9 +100,10 @@ function Work({user}) {
         <fieldset disabled={busy} className={styles.fields}>
           <label>Decision<select value={decision} required onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="approve">Confirm received / paid</option><option value="reject">Do not approve</option></select></label>
           {decision==='approve'&&<><label>Actual receipt number<input required value={proof} onChange={e=>setProof(e.target.value)}/></label>
-          <label>Actual amount (PHP)<input required type="number" min=".01" step=".01" value={proofAmount} onChange={e=>setProofAmount(e.target.value)}/></label></>}
+          <label>Actual amount (PHP)<input required type="number" min=".01" step=".01" value={proofAmount} onChange={e=>setProofAmount(e.target.value)}/></label>
+          {chosen.category==='pool_sales'&&<><label>Verified paid adults<input required type="number" min="0" max="1000" step="1" value={proofAdults} onChange={e=>setProofAdults(e.target.value)}/></label><label>Verified paid children<input required type="number" min="0" max="1000" step="1" value={proofChildren} onChange={e=>setProofChildren(e.target.value)}/></label></>}</>}
           <label className={styles.full}>Review reason<input required maxLength={400} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-        </fieldset><button className="primary" disabled={busy||!decision||!reason||(decision==='approve'&&(!proof||!proofAmount))}>Save review</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setChosen(null)}>Cancel</button>
+        </fieldset><button className="primary" disabled={busy||!decision||!reason||(decision==='approve'&&(!proof||!proofAmount||(chosen.category==='pool_sales'&&(proofAdults===''||proofChildren===''))))}>Save review</button> <button type="button" className="secondary" disabled={busy} onClick={()=>setChosen(null)}>Cancel</button>
       </form>}
       <section className={styles.card}><h2>Category routing</h2>{data.categories.map(c=><div className={styles.entry} key={c.key}><strong>{c.type} · {c.label}</strong><span>{c.workflow==='manual'?'Manual cash only if assigned and mapped':c.workflow}</span></div>)}</section>
     </>}
