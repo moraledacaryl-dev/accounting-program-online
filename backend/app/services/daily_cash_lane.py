@@ -217,6 +217,8 @@ class ReviewInput(BaseModel):
     receipt_no: str|None=Field(default=None,max_length=120)
     amount: Decimal|None=Field(default=None,gt=0,le=Decimal('9999999.99'),decimal_places=2)
     reason: str=Field(min_length=1,max_length=400)
+    pool_adults: int|None=Field(default=None,ge=0,le=1000,strict=True)
+    pool_children: int|None=Field(default=None,ge=0,le=1000,strict=True)
 
 def marker(payload,grant,user):
     meta={'actor':user.id,'staff':grant['staff_id'],'account':payload.account,'category':payload.category,'note':payload.note,'pool_adults':payload.pool_adults,'pool_children':payload.pool_children}
@@ -359,6 +361,13 @@ def owner_review(db,scope,user,transaction_id,payload):
         if (not payload.receipt_no or payload.receipt_no.strip().upper()!=row.reference_no
                 or payload.amount!=Decimal(str(row.amount))):
             fail(422,'Check the receipt and counted amount independently.')
+        if meta['category']=='pool_sales':
+            if (payload.pool_adults is None or payload.pool_children is None or
+                    (payload.pool_adults,payload.pool_children)!=(meta['pool_adults'],meta['pool_children'])):
+                fail(422,'Check the paid adult and child quantities on the original receipt independently.')
+            reason += f' (verified paid adults={payload.pool_adults}; paid children={payload.pool_children})'
+        elif payload.pool_adults is not None or payload.pool_children is not None:
+            fail(422,'Admission quantities apply only to pool receipts.')
         mapping=category(db,scope,meta['category'])
         if (row.module,row.category,row.subcategory,row.level3_item)!=tuple(mapping[k] for k in ('module','category','bucket','item')):
             fail(409,'Original category mapping changed. Hold for review.')
