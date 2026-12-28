@@ -67,10 +67,14 @@ test('owner proof inputs start blank and independent review is explicit',async({
  await page.getByLabel('Decision',{exact:true}).selectOption('approve');
  await expect(page.getByLabel('Actual receipt number')).toHaveValue('');
  await expect(page.getByLabel('Actual amount (PHP)')).toHaveValue('');
+ await expect(page.getByLabel('Verified paid adults')).toHaveValue('');
+ await expect(page.getByLabel('Verified paid children')).toHaveValue('');
  await page.getByLabel('Actual receipt number').fill('FICT-1');
  await page.getByLabel('Actual amount (PHP)').fill('450');
+ await page.getByLabel('Verified paid adults').fill('3');
+ await page.getByLabel('Verified paid children').fill('0');
  await page.getByLabel('Review reason').fill('Compared fictional physical receipt');
  await page.getByRole('button',{name:'Save review'}).click();
  await expect(page.getByText('No receipts awaiting review.')).toBeVisible();
- expect(writes).toEqual([{decision:'approve',receipt_no:'FICT-1',amount:'450',reason:'Compared fictional physical receipt'}]);
+ expect(writes).toEqual([{decision:'approve',receipt_no:'FICT-1',amount:'450',reason:'Compared fictional physical receipt',pool_adults:3,pool_children:0}]);
 });
