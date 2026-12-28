@@ -97,10 +97,13 @@ def scope(db,user,day,lock=False):
     return cfg,account,category,window,mapping,binding
 
 
-def scoped_rows(db,day,account,mapping,lock=False):
+def scoped_rows(db,day,account,mapping):
+    # Our writes serialize on the canonical financial account. Do not take
+    # row locks afterwards: existing payment/custody reviews take row locks
+    # first and would create an inverse-order deadlock. A later source change
+    # always invalidates the stored fingerprint rather than rewriting proof.
     match=and_(*(col==val for col,val in zip((Tx.module,Tx.category,Tx.subcategory,Tx.level3_item),mapping)))
     stmt=select(Tx).where(Tx.transaction_date==day.isoformat(),or_(Tx.financial_account_id==account.id,match)).order_by(Tx.id).limit(1001)
-    if lock: stmt=stmt.with_for_update().execution_options(populate_existing=True)
     rows=db.execute(stmt).scalars().all()
     require(len(rows)<=1000,'Too many receipts. Review the pool ledger.')
     result=[]
@@ -149,7 +152,7 @@ def proof_input(payload,row,actor,photo_hash):
 
 def save_entry(db,user,transaction_id,payload):
     cfg,account,category,window,mapping,binding=scope(db,user,payload.business_date,lock=True)
-    rows=scoped_rows(db,payload.business_date,account,mapping,lock=True)
+    rows=scoped_rows(db,payload.business_date,account,mapping)
     item=next(((row,meta) for row,meta in rows if row.id==transaction_id),None)
     if item is None: lane.fail(404,'Pool cash receipt unavailable.')
     row,meta=item
@@ -207,7 +210,7 @@ def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
     cfg,account,category,window,mapping,binding=ctx
     n=now()
     require(n>=window[2],'Pool operating window has not ended.')
-    rows=scoped_rows(db,day,account,mapping,lock=lock)
+    rows=scoped_rows(db,day,account,mapping)
     transfers=db.execute(select(AccountTransfer.id).where(AccountTransfer.transfer_date==day.isoformat(),
         or_(AccountTransfer.from_account_id==account.id,AccountTransfer.to_account_id==account.id)).limit(1)).scalar_one_or_none()
     require(transfers is None,'Pool cash transfer or adjustment requires separate review. Close is held.')
@@ -232,7 +235,6 @@ def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
     require(custody_box.id==account.id and custody_box.code==account.code)
     stmt=select(CashCustodyObservation).where(CashCustodyObservation.account_id==account.id,
         or_(CashCustodyObservation.business_date==day.isoformat(),CashCustodyObservation.closing_business_date==day.isoformat())).limit(3)
-    if lock:stmt=stmt.with_for_update().execution_options(populate_existing=True)
     boxes=db.execute(stmt).scalars().all()
     require(len(boxes)==1,'One independently verified Pool Money opening and closing count must cover the operating window.')
     box=boxes[0]
@@ -295,7 +297,7 @@ def project_close(row,data):
 
 def day_status(db,user,day):
     ctx=scope(db,user,day,lock=True);account=ctx[1];window=ctx[3];mapping=ctx[4];binding=ctx[5]
-    rows=scoped_rows(db,day,account,mapping,lock=True)
+    rows=scoped_rows(db,day,account,mapping)
     proofs=db.execute(select(Entry).where(Entry.business_date==day.isoformat(),Entry.account_id==account.id,
                                           Entry.window_key==window[0]).limit(1001)).scalars().all()
     require(len(proofs)<=1000)
