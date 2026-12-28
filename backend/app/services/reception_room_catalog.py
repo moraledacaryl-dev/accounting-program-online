@@ -200,7 +200,10 @@ def project_catalog(payload, prop, config, active_room_ids, *, virtual_rooms=(),
             "catalog_fingerprint": _catalog_fingerprint(prop, by_room, deps),
             # Parent registry readers may claim a complete total only when
             # every product in the official complete property response is certified.
-            "source_product_count": len(by_room)}
+            "source_product_count": len(by_room),
+            # Retain only already reviewed physical dependency IDs; historic
+            # certificates without this field cannot expand a combined product.
+            "virtual_components": {rid: sorted(deps[rid][0]) for rid in virtual}}
 
 
 def _parse_cache(value, prop, config, now):
