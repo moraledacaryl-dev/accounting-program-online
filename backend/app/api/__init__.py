@@ -129,3 +129,7 @@ api_router.include_router(cash_custody_router,prefix='/cash-custody',tags=['cash
 
 from app.api.pool_cash_certification import router as pool_cash_certification_router
 api_router.include_router(pool_cash_certification_router,prefix='/pool-cash-certification',tags=['pool-cash-proof'])
+
+from app.api.pool_complete_day import router as pool_complete_day_router,private_router as pool_complete_source_router
+api_router.include_router(pool_complete_day_router,prefix='/pool-complete-day',tags=['pool-register-proof'])
+api_router.include_router(pool_complete_source_router,prefix='/integrations/reception',tags=['pool-private-source'])
