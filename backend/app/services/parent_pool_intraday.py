@@ -35,6 +35,7 @@ def _cash_reports(db, day, ctx):
                 cash.lane.reviewer(cfg, reviewer)
                 continue
             require(tx.status == 'pending_approval' and len(tx.notes.splitlines()) == 1)
+        register.check_cash_reference(db, tx)
         yield ('cash', tx.reference_no, tx.amount, meta['pool_adults'], meta['pool_children'], proof is not None)
 
 
