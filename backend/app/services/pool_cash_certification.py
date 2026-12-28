@@ -312,6 +312,32 @@ def project_close(row,data):
             'status':'Cash proof only','other_tenders':'Unavailable','complete':False}
 
 
+
+def transfer_review(db,day,account):
+    """Expose the exact held canonical movements; never certify or add to receipts.
+
+    Ordinary transfer rows do not establish independent physical handover.
+    In particular, a posted row can have the same creator/approver and its
+    movement timestamp may be timezone-less. Original vouchers and custody
+    still have to be independently proved before transfer days can close.
+    """
+    rows=db.execute(select(AccountTransfer).where(AccountTransfer.transfer_date==day.isoformat(),
+        or_(AccountTransfer.from_account_id==account.id,AccountTransfer.to_account_id==account.id))
+        .order_by(AccountTransfer.id).limit(101)).scalars().all()
+    records=[]
+    for row in rows[:100]:
+        try:
+            amount=Decimal(str(row.amount))
+            amount_text=str(amount) if amount.is_finite() and amount>0 else None
+        except (ArithmeticError,ValueError,TypeError):
+            amount_text=None
+        records.append({'id':row.id,'reference_no':row.reference_no,
+            'from_account_id':row.from_account_id,'to_account_id':row.to_account_id,
+            'movement_time_reported':row.transfer_at,'amount_reported':amount_text,
+            'status_reported':row.status,'reversed':bool(row.is_reversed or row.reversed_from_id),
+            'distinct_ledger_actors':bool(row.created_by and row.approved_by and row.created_by!=row.approved_by)})
+    return {'state':'held' if rows else 'none','records':records,'truncated':len(rows)>100}
+
 def day_status(db,user,day):
     ctx=scope(db,user,day,lock=True);account=ctx[1];window=ctx[3];mapping=ctx[4];binding=ctx[5]
     rows=scoped_rows(db,day,account,mapping)
@@ -350,6 +376,11 @@ def day_status(db,user,day):
     if len(candidates)==1 and candidates[0].account_key=='pool_money' and candidates[0].account_code==account.code:
         c=candidates[0];box={'id':c.id,'opening':str(c.opening_amount),'closing':str(c.closing_amount) if c.closing_amount is not None else None,
                             'reviewed':c.review_decision=='verified','opened_at':c.opened_at,'closed_at':c.closed_at}
+    transfer_hold=transfer_review(db,day,account)
+    if transfer_hold['state']=='held':
+        closed=None
+        reason='Pool Money transfer evidence requires independent review. Close remains held.'
     return {'business_date':day.isoformat(),'window':binding['window'],'receipts':receipts,'custody':box,
+            'transfer_review':transfer_hold,
             'latest_close_id':prior.id if prior else None,'cash_close':closed,'hold_reason':reason,
             'payment_reconciliation':'Unavailable: online/mixed/other tender pool purpose not yet verified.'}

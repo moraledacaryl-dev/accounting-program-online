@@ -52,7 +52,7 @@ function Work({user}) {
     finally{working.current=false;setBusy(false);}
   }
   async function close(e){
-    e.preventDefault();if(working.current||!data?.custody||!closeCount.trim()||!closeCash.trim())return;
+    e.preventDefault();if(working.current||!data?.custody||data.transfer_review?.state==='held'||!closeCount.trim()||!closeCash.trim())return;
     working.current=true;setBusy(true);setError('');
     try{
       await auth();const payload={business_date:day,custody_id:data.custody.id,prior_id:data.latest_close_id,
@@ -87,13 +87,23 @@ function Work({user}) {
       </section>
       <section className={styles.card}><h2>Pool Money cash close</h2>
         {data.cash_close?<div className={styles.summary}><strong>{php(data.cash_close.cash_centavos)}</strong><span>{data.cash_close.adults} adults · {data.cash_close.children} children · {data.cash_close.receipt_count} receipts</span><span>Cash proof only · {timeLabel(data.cash_close.verified_at)}</span></div>:<p role="status">{data.hold_reason}</p>}
-        {!data.cash_close&&data.custody?.reviewed?<form className={styles.form} onSubmit={close}>
+        {data.transfer_review?.state==='held'&&<div className={styles.hold}>
+          <h3>Transfers need separate review</h3>
+          <p>These are recorded ledger movements, not admission receipts or independent physical handover proof. No transfer amount is included in the Pool receipts subtotal.</p>
+          {data.transfer_review.truncated&&<p>Showing the first 100 records. Open the original transfer ledger to review all records.</p>}
+          <div className={styles.scroll}><table><thead><tr><th>Transfer</th><th>Account IDs</th><th>Recorded amount</th><th>Reported time</th><th>Ledger status</th><th>Actor check</th></tr></thead><tbody>
+            {data.transfer_review.records.map(row=><tr key={row.id}><th scope="row">#{row.id} · {row.reference_no||'No reference'}</th><td>{row.from_account_id} → {row.to_account_id}</td><td>{row.amount_reported??'Unavailable'}</td><td>{row.movement_time_reported||'Unavailable'}</td><td>{row.status_reported||'Unavailable'}{row.reversed?' · Reversal evidence':''}</td><td>{row.distinct_ledger_actors?'Different ledger actors; custody unverified':'Independent actors not shown'}</td></tr>)}
+          </tbody></table></div>
+          <nav aria-label="Resolve Pool transfers" className={styles.actions}><a href="/cashflow/transfers">Open transfer ledger</a><a href="/cashflow/reconciliation">Open cash reconciliation</a><a href="/cash-custody">Check physical custody</a></nav>
+          <p>Cash-close certification remains held until independent transfer and custody evidence is supported.</p>
+        </div>}
+        {!data.cash_close&&data.transfer_review?.state!=='held'&&data.custody?.reviewed?<form className={styles.form} onSubmit={close}>
           <p>Verified box: opening {data.custody.opening} · closing {data.custody.closing} PHP.</p>
           <label>Independently checked receipt count<input required type="number" min="0" max="1000" step="1" value={closeCount} onChange={e=>setCloseCount(e.target.value)}/></label>
           <label>Independently checked cash total (PHP)<input required type="number" min="0" step=".01" value={closeCash} onChange={e=>setCloseCash(e.target.value)}/></label>
           <label>Receipt register checked<textarea required minLength={10} maxLength={500} value={closeNote} onChange={e=>setCloseNote(e.target.value)}/></label>
           <button disabled={busy} type="submit">Record cash close proof</button>
-        </form>:!data.cash_close?<p>Complete and independently review the Pool Money cash box counts first.</p>:null}
+        </form>:!data.cash_close&&data.transfer_review?.state!=='held'?<p>Complete and independently review the Pool Money cash box counts first.</p>:null}
       </section>
     </>}
   </main>;

@@ -45,3 +45,31 @@ test('owner reviews actual pool receipt then cash close; other tenders never app
   await expect(page.getByText('3 adults · 0 children · 1 receipts')).toHaveCount(0);
   expect(writes).toHaveLength(2);
 });
+
+test('owner sees held transfer source and cannot submit impossible Pool close',async({page})=>{
+  const writes=[];
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/api/**',route=>{
+    const req=route.request(),url=new URL(req.url()),path=url.pathname;
+    if(path==='/api/auth/me')return route.fulfill({json:{id:1,username:'fictional-owner',role:'owner',permissions:[]}});
+    if(!path.startsWith('/api/pool-cash-certification/'))return route.fulfill({status:404,json:{}});
+    if(req.method()!=='GET'){writes.push(path);return route.fulfill({status:409,json:{detail:'Transfer held'}});}
+    const day=path.split('/').at(-1);
+    return route.fulfill({json:{business_date:day,window:[day+':pool',day+'T08:00:00+08:00',day+'T20:00:00+08:00'],
+      receipts:[],custody:{id:9,opening:'100',closing:'550',reviewed:true},cash_close:null,latest_close_id:4,
+      hold_reason:'Pool Money transfer evidence requires independent review. Close remains held.',
+      transfer_review:{state:'held',truncated:false,records:[{id:12,reference_no:'FICT-TRANSFER-1',from_account_id:21,to_account_id:22,
+        amount_reported:'50.0',movement_time_reported:day+'T09:10',status_reported:'posted',reversed:false,distinct_ledger_actors:false}]}}});
+  });
+  await page.goto('/pool-cash-proof?pool_day=2026-01-03');
+  await expect(page.getByRole('heading',{name:'Transfers need separate review'})).toBeVisible();
+  await expect(page.getByText('#12 · FICT-TRANSFER-1')).toBeVisible();
+  await expect(page.getByText('Independent actors not shown')).toBeVisible();
+  const links=page.getByRole('navigation',{name:'Resolve Pool transfers'});
+  await expect(links.getByRole('link',{name:'Open transfer ledger'})).toHaveAttribute('href','/cashflow/transfers');
+  await expect(links.getByRole('link',{name:'Open cash reconciliation'})).toHaveAttribute('href','/cashflow/reconciliation');
+  await expect(links.getByRole('link',{name:'Check physical custody'})).toHaveAttribute('href','/cash-custody');
+  await expect(page.getByRole('button',{name:'Record cash close proof'})).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});
