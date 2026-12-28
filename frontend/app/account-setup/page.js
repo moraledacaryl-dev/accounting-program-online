@@ -32,7 +32,7 @@ function Setup({user}){
   finally{working.current=false;setBusy(false)}
  }
  return <section className={styles.page}>
-  <header className={styles.header}><div><h1>Account identity setup</h1><p>Choose one bookkeeping identity. Existing history stays unchanged.</p></div><a href="/cashflow?tab=settings">Cash settings</a></header>
+  <header className={styles.header}><div><h1>Account identity setup</h1><p>Choose one bookkeeping identity. Existing history stays unchanged.</p></div><div><a href="/cashflow?tab=settings">Cash settings</a><br/><a href="/staff-scope-setup">Review named staff scope</a></div></header>
   <p role="status">{notice}</p>{error&&<p role="alert">{error}</p>}
   {data&&<>
     <section className={styles.card}><h2>Existing accounts</h2><p>Check every active and inactive account before creating a separate identity.</p>{data.accounts.map(a=><article className={styles.entry} key={a.id}><strong>{a.name} · {a.code}</strong><span>{a.type} · {a.active?'Active':'Inactive'} · {a.decision}</span>{a.identity_key&&<span>{data.identities.find(i=>i.key===a.identity_key)?.label}</span>}{a.reviewed_at&&<span>Reviewed by {a.reviewed_by} · {new Date(a.reviewed_at).toLocaleString('en-PH',{timeZone:'Asia/Manila'})}</span>}</article>)}</section>
