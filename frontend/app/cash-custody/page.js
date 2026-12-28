@@ -1,4 +1,5 @@
 'use client';
+import useCashActionFocus from '../../components/cashflow/useCashActionFocus';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {request,me,logout} from '../../lib/api';
 import {useAppShell} from '../../components/app-shell/AppShellContext';
@@ -11,6 +12,7 @@ const money=v=>'₱'+v;
 function Work({user}){
  const [data,setData]=useState(null),[status,setStatus]=useState('Checking access'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [chosen,setChosen]=useState(null),[amount,setAmount]=useState(''),[note,setNote]=useState(''),[decision,setDecision]=useState(''),[opening,setOpening]=useState(''),[closing,setClosing]=useState('');
+  const focus=useCashActionFocus(chosen);
  const [countMode,setCountMode]=useState('manual'),[pieces,setPieces]=useState({});
  const pieceResult=countPHP(pieces);
  const byPieces=countMode==='pieces'&&chosen?.kind!=='review';
@@ -54,30 +56,8 @@ function Work({user}){
    try{await logout();window.location.replace('/login');}
    catch{working.current=false;setBusy(false);setStatus('Sign out failed. Do not hand over this device.');}
  }
- return <section className={styles.page}>
-  <header className={styles.header}><div><h1>Cash counts</h1><p>{user.full_name||user.username} {data&&'· '+data.business_date}</p></div><button className="secondary" disabled={busy||(!canSignOut&&!locked.current)} onClick={signOut}>Sign out</button></header>
-  <p role="status">{status}</p>{error&&<p role="alert">{error}</p>}
-  {!data&&!locked.current&&<button className="secondary" disabled={busy} onClick={reload}>Check access</button>}
-  {data?.mode==='staff'&&<section className={styles.card}><h2>My cash boxes</h2><p>Count actual cash. Close all open boxes before handing over.</p>
-   {data.boxes.map(b=><article key={b.key} className={styles.entry}><strong>{b.label} · {b.state}</strong>
-    {b.observation&&<PHPDenominationEvidence counts={b.observation.opening_denominations} label="Opening"/>}
-    {b.observation&&<span>Opened {time(b.observation.opened_at)} · {money(b.observation.opening)}</span>}
-    {b.state!=='In use'&&<button className="secondary" disabled={busy} onClick={()=>choose(b.state==='Open'?'close':'open',b)}>{b.state==='Open'?'Closing count':'Opening count'}: {b.label}</button>}
-    {b.state==='In use'&&<span>Another staff member has custody.</span>}
-   </article>)}
-   {ownOpen&&<p>Finish closing counts to sign out.</p>}
-  </section>}
-  {data?.mode==='owner'&&<section className={styles.card}><h2>Independent count review</h2><p>Compare physical evidence and the existing cash reconciliation. A reviewed count does not post or close the ledger.</p><a href="/cashflow/reconciliation">Open cash reconciliation</a>
-   {data.entries.length===0&&<p>No count records.</p>}
-   {data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.label} · {r.status}</strong><span>{r.actor} · {r.business_date}</span>
-     <span>Opening {money(r.opening)} · {time(r.opened_at)}</span>{r.closing!==null&&<span>Closing {money(r.closing)} · {time(r.closed_at)}</span>}
-     <PHPDenominationEvidence counts={r.opening_denominations} label="Opening"/><PHPDenominationEvidence counts={r.closing_denominations} label="Closing"/>
-     <span>{r.closing_note||r.opening_note}</span>{r.reviewed_at&&<span>{r.reviewer} · {time(r.reviewed_at)} · {r.review_reason}</span>}
-     {r.status==='Awaiting owner review'&&<button className="secondary" disabled={busy} onClick={()=>choose('review',r)}>Review: {r.label}</button>}
-   </article>)}
-  </section>}
-  {data&&chosen&&<form className={styles.card} onSubmit={save}>
-    <h2>{chosen.kind==='open'?'Opening count':chosen.kind==='close'?'Closing count':'Review count'} · {chosen.box.label}</h2>
+ const countForm=data&&chosen&&<form className={styles.card} onSubmit={save}>
+    <h2 {...focus.titleProps}>{chosen.kind==='open'?'Opening count':chosen.kind==='close'?'Closing count':'Review count'} · {chosen.box.label}</h2>
     <fieldset className={styles.fields} disabled={busy||!safe.current}>
      {chosen.kind==='review'?<>
       <label>Decision<select required value={decision} onChange={e=>setDecision(e.target.value)}><option value="">Choose</option><option value="verified">Verified</option><option value="held">Hold for review</option></select></label>
@@ -89,8 +69,38 @@ function Work({user}){
      </>}
      <label className={styles.full}>{chosen.kind==='review'?'Review reason':chosen.kind==='close'?'Handover / discrepancy note':'Opening note'}<input required maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder={chosen.kind==='close'?'None if no outstanding issue':''}/></label>
     </fieldset>
-    <button className="primary" disabled={busy||(byPieces&&(!pieceResult||Number(pieceResult.total)>9999999.99))}>Save {chosen.kind==='review'?'review':'count'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>setChosen(null)}>Cancel</button>
-  </form>}
+    <button className="primary" disabled={busy||(byPieces&&(!pieceResult||Number(pieceResult.total)>9999999.99))}>Save {chosen.kind==='review'?'review':'count'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>{focus.restore();setChosen(null);setError('');}}>Cancel</button>
+  </form>;
+ return <section className={styles.page}>
+  <header className={styles.header}><div><h1>Cash counts</h1><p>{user.full_name||user.username} {data&&'· '+data.business_date}</p></div><button className="secondary" disabled={busy||(!canSignOut&&!locked.current)} onClick={signOut}>Sign out</button></header>
+  <p role="status">{status}</p>{error&&<p role="alert">{error}</p>}
+  {!data&&!locked.current&&<button className="secondary" disabled={busy} onClick={reload}>Check access</button>}
+  {data?.mode==='staff'&&<section className={styles.card}><h2>My cash boxes</h2><p>Count actual cash. Close all open boxes before handing over.</p>
+   {data.boxes.map(b=>{
+    const kind=b.state==='Open'?'close':'open';
+    const selected=chosen?.kind===kind && chosen.box.key===b.key && b.state!=='In use'
+      && (kind==='open'||chosen.box.observation.id===b.observation.id);
+    return <article key={b.key} className={styles.entry}><strong>{b.label} · {b.state}</strong>
+    {b.observation&&<PHPDenominationEvidence counts={b.observation.opening_denominations} label="Opening"/>}
+    {b.observation&&<span>Opened {time(b.observation.opened_at)} · {money(b.observation.opening)}</span>}
+    {b.state!=='In use'&&<button className="secondary" disabled={busy} {...focus.triggerProps(selected,()=>choose(kind,b))}>{b.state==='Open'?'Closing count':'Opening count'}: {b.label}</button>}
+    {selected&&countForm}
+    {b.state==='In use'&&<span>Another staff member has custody.</span>}
+   </article>})}
+   {ownOpen&&<p>Finish closing counts to sign out.</p>}
+  </section>}
+  {data?.mode==='owner'&&<section className={styles.card}><h2>Independent count review</h2><p>Compare physical evidence and the existing cash reconciliation. A reviewed count does not post or close the ledger.</p><a href="/cashflow/reconciliation">Open cash reconciliation</a>
+   {data.entries.length===0&&<p>No count records.</p>}
+   {data.entries.map(r=>{
+    const selected=chosen?.kind==='review' && chosen.box.id===r.id && r.status==='Awaiting owner review';
+    return <article className={styles.entry} key={r.id}><strong>{r.label} · {r.status}</strong><span>{r.actor} · {r.business_date}</span>
+     <span>Opening {money(r.opening)} · {time(r.opened_at)}</span>{r.closing!==null&&<span>Closing {money(r.closing)} · {time(r.closed_at)}</span>}
+     <PHPDenominationEvidence counts={r.opening_denominations} label="Opening"/><PHPDenominationEvidence counts={r.closing_denominations} label="Closing"/>
+     <span>{r.closing_note||r.opening_note}</span>{r.reviewed_at&&<span>{r.reviewer} · {time(r.reviewed_at)} · {r.review_reason}</span>}
+     {r.status==='Awaiting owner review'&&<button className="secondary" disabled={busy} {...focus.triggerProps(selected,()=>choose('review',r))}>Review: {r.label}</button>}
+     {selected&&countForm}
+   </article>})}
+  </section>}
   {data?.mode==='staff'&&<section className={styles.card}><h2>Today's counts</h2>{data.entries.length===0&&<p>No counts yet.</p>}
    {data.entries.map(r=><article key={r.id} className={styles.entry}><strong>{r.label} · {r.status}</strong><span>Opened {money(r.opening)} · {time(r.opened_at)}</span>{r.closed_at&&<span>Closed {money(r.closing)} · {time(r.closed_at)}</span>}<PHPDenominationEvidence counts={r.opening_denominations} label="Opening"/><PHPDenominationEvidence counts={r.closing_denominations} label="Closing"/></article>)}
   </section>}
