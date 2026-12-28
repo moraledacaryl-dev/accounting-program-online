@@ -1,0 +1,11 @@
+.drawer { max-width: 850px; margin-inline: auto; display: grid; gap: 12px; }
+.refresh, .tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.refresh p, .drawer dd { margin: 0; }
+.tasks a { flex: 1 1 auto; justify-content: center; }
+.drawer dl { display: grid; gap: 7px; margin-block: 12px; }
+.drawer dl > div { display: flex; flex-wrap: wrap; gap: 2px 10px; justify-content: space-between; }
+.drawer dd { font-variant-numeric: tabular-nums; font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .drawer dl, .refresh, .tasks a { font-size: 14px; }
+  .drawer .tasks a { width: 100%; }
+}
