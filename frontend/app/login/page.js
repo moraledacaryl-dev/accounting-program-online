@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { login } from '../../lib/api';
 import { passwordChangePath, safeReturnPath } from '../../lib/authReturn';
 
@@ -11,6 +11,10 @@ export default function LoginPage() {
   const [attempted, setAttempted] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Keep the server-rendered form inert until React owns its submit handler.
+  // Fast direct-route navigation must not submit the pre-hydration form.
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
 
   const usernameError = attempted && !username.trim() ? 'Enter your username.' : '';
   const passwordError = attempted && !password ? 'Enter your password.' : '';
@@ -19,7 +23,7 @@ export default function LoginPage() {
     event.preventDefault();
     setAttempted(true);
     setError('');
-    if (!username.trim() || !password) return;
+    if (!ready || busy || !username.trim() || !password) return;
 
     setBusy(true);
     try {
@@ -59,7 +63,7 @@ export default function LoginPage() {
               onChange={(event) => setUsername(event.target.value)}
               aria-invalid={usernameError ? 'true' : undefined}
               aria-describedby={usernameError ? 'login-username-error' : undefined}
-              disabled={busy}
+              disabled={!ready || busy}
             />
             {usernameError ? <span id="login-username-error" className="field-error" role="alert">{usernameError}</span> : null}
           </label>
@@ -73,14 +77,14 @@ export default function LoginPage() {
                 onChange={(event) => setPassword(event.target.value)}
                 aria-invalid={passwordError ? 'true' : undefined}
                 aria-describedby={passwordError ? 'login-password-error' : undefined}
-                disabled={busy}
+                disabled={!ready || busy}
               />
               <button
                 type="button"
                 className="auth-password-toggle"
                 onClick={() => setShowPassword((value) => !value)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                disabled={busy}
+                disabled={!ready || busy}
               >
                 <span className="auth-password-toggle-label" aria-hidden="true">{showPassword ? 'Hide' : 'Show'}</span>
               </button>
@@ -88,7 +92,7 @@ export default function LoginPage() {
             {passwordError ? <span id="login-password-error" className="field-error" role="alert">{passwordError}</span> : null}
           </label>
           {error ? <div className="ho-notice ho-notice--danger" role="alert">{error}</div> : null}
-          <button type="submit" className="auth-submit" disabled={busy}>
+          <button type="submit" className="auth-submit" disabled={!ready || busy}>
             {busy ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
