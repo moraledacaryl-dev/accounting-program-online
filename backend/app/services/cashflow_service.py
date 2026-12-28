@@ -729,8 +729,34 @@ def _ensure_unused_main_safe(db: Session, row: FinancialAccount) -> None:
                     raise ValueError('Main Safe is configured as an online payment destination.')
     except (ValueError, KeyError, TypeError, OverflowError) as exc:
         raise ValueError('Review configured online payment destinations before retirement.') from exc
+    # Custody is independent of ledger postings. A disabled pilot may still
+    # have a named cash-box mapping or historical/open physical observations.
+    # Never retire the account under an active count or lose its audit trail.
+    raw_custody = os.getenv('ACCOUNTING_CASH_CUSTODY_SCOPE_JSON', '').strip()
+    if raw_custody:
+        try:
+            configured = json.loads(raw_custody, object_pairs_hook=unique_pairs)
+            if not isinstance(configured, dict) or set(configured) != {'accounts','staff','reviewers'}:
+                raise ValueError('invalid custody scope')
+            mappings = configured['accounts']
+            if not isinstance(mappings, dict) or not mappings:
+                raise ValueError('invalid custody accounts')
+            for mapping in mappings.values():
+                if (not isinstance(mapping, dict) or set(mapping) != {'id','code','type'}
+                        or type(mapping['id']) is not int or mapping['id'] <= 0
+                        or not isinstance(mapping['code'], str) or not mapping['code'].strip()
+                        or mapping['type'] not in {'cash_drawer','petty_cash','safe'}):
+                    raise ValueError('invalid custody account identity')
+                if mapping['id'] == row.id or mapping['code'].strip().upper() == row.code:
+                    raise ValueError('Main Safe is configured for physical cash custody.')
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError('Review configured cash custody accounts before retirement.') from exc
+    from app.models.cash_custody import CashCustodyObservation
     from app.models.reception_payment import ReceptionPaymentObservation, ReceptionPaymentDecision
     checks = (
+        (CashCustodyObservation, or_(CashCustodyObservation.account_id == row.id,
+                                     CashCustodyObservation.active_account_id == row.id,
+                                     CashCustodyObservation.account_code == row.code)),
         (ReceptionPaymentObservation, or_(
             ReceptionPaymentObservation.reported_destination_account_id == row.id,
             ReceptionPaymentObservation.reported_destination_account_code == row.code,
