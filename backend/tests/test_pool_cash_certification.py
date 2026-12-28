@@ -128,9 +128,12 @@ def test_pool_transfer_source_is_visible_but_never_admitted_as_receipt_or_closed
     assert result.status_code==200,result.text
     out=result.json()
     assert out['cash_close'] is None and out['latest_close_id']==certified.json()['id']
-    assert out['transfer_review']=={'state':'held','truncated':False,'records':[{
+    # Amount is the exact decimal value; the persisted scale may be four places.
+    review=out['transfer_review']
+    assert Decimal(review['records'][0]['amount_reported'])==Decimal('50')
+    assert review=={'state':'held','truncated':False,'records':[{
         'id':transfer_id,'reference_no':'FICT-TRANSFER-1','from_account_id':21,'to_account_id':22,
-        'movement_time_reported':payload['business_date']+'T09:10','amount_reported':'50.0',
+        'movement_time_reported':payload['business_date']+'T09:10','amount_reported':review['records'][0]['amount_reported'],
         'status_reported':'posted','reversed':False,'distinct_ledger_actors':False}]}
     assert len(out['receipts'])==1 and out['receipts'][0]['receipt_no']=='FICT-REC-1'
     assert client.post(P+'/close',headers=ph(1),json=close).status_code==409
