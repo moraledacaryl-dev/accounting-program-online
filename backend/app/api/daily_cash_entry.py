@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.db.database import get_db
-from app.services import daily_cash_lane as service
+from app.services import daily_cash_lane as service, pool_tariff
 
 router=APIRouter()
 
@@ -28,3 +28,14 @@ def submit(payload: service.EntryInput,db: Session=Depends(get_db),user=Depends(
 @router.post('/owner/{transaction_id}/review')
 def review(transaction_id: int,payload: service.ReviewInput,db: Session=Depends(get_db),user=Depends(operator)):
     return service.owner_review(db,service.config(),user,transaction_id,payload)
+
+
+@router.post('/owner/pool-tariff')
+def schedule_pool_tariff(payload: pool_tariff.Change, db: Session=Depends(get_db), user=Depends(operator)):
+    scope = service.config()
+    service.reviewer(scope, user)
+    if not pool_tariff.enabled():
+        service.fail(404, 'Pool rates are not enabled.')
+    pool = service.account(db, scope, 'pool_money', lock=True)
+    service.category(db, scope, 'pool_sales')
+    return pool_tariff.save(db, pool.id, user, payload)

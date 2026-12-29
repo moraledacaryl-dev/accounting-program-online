@@ -1,5 +1,6 @@
 'use client';
 
+import {PoolEstimate,PoolSettings,ReceiptPrice} from './PoolTariff';
 import useCashActionFocus from '../../components/cashflow/useCashActionFocus';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {request,me,logout} from '../../lib/api';
@@ -43,12 +44,30 @@ function Work({user}) {
   const accountOptions=data?.mode==='staff'?(data.accounts||[]):[];
   const categories=accountOptions.find(a=>a.key===account)?.categories||[];
   const selected=categories.find(c=>c.key===category);
+  async function saveRates(change){
+    if(working.current||!safe.current||data?.mode!=='owner')return;
+    working.current=true;setBusy(true);setError('');
+    try{
+      await scoped('/owner/pool-tariff',{method:'POST',body:JSON.stringify(change)});
+      setChosen(null);
+      await reload();
+      setStatus('Pool rates saved. Previous receipts are unchanged.');
+    }catch(e){
+      setError(e.message);
+      if(e.message?.startsWith('Account changed.')){safe.current=false;setData(null);setChosen(null);}
+    }finally{working.current=false;setBusy(false);}
+  }
   async function submit(event){
     event.preventDefault();
     if(working.current||!safe.current||!selected||!receipt||!amount||!note)return;
+    const pool=category==='pool_sales';
+    if(pool&&(adults===''||childrenCount===''))return;
+    const price=pool&&data.pool_tariff?.current;
+    const difference=new FormData(event.currentTarget).get('difference');
     working.current=true;setBusy(true);setError('');
     try{
-      await scoped('/submit',{method:'POST',body:JSON.stringify({business_date:data.business_date,account,category,amount,receipt_no:receipt,note,...(category==='pool_sales'?{pool_adults:Number(adults),pool_children:Number(childrenCount)}:{})})});
+      await scoped('/submit',{method:'POST',body:JSON.stringify({business_date:data.business_date,account,category,amount,receipt_no:receipt,note,...(pool?{pool_adults:Number(adults),pool_children:Number(childrenCount)}:{}),
+        ...(price?{tariff_revision:price.revision,tariff_exception:difference}:{})})});
       setAmount('');setReceipt('');setNote('');setAdults('');setChildrenCount('');await reload();setStatus('Receipt saved for owner review. No money posted.');
     }catch(e){
       setError(e.message+' Check this receipt before retrying. Do not create a second one.');
@@ -88,16 +107,18 @@ function Work({user}) {
           <label>Receipt / voucher number<input required maxLength={120} value={receipt} onChange={e=>setReceipt(e.target.value)}/></label>
           <label>{selected?.type==='Expense'?'Cash paid (PHP)':'Cash received (PHP)'}<input required type="number" min=".01" max="9999999.99" step=".01" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
           {category==='pool_sales'&&<><label>Paid adults<input required type="number" min="0" max="1000" step="1" value={adults} onChange={e=>setAdults(e.target.value)}/></label><label>Paid children<input required type="number" min="0" max="1000" step="1" value={childrenCount} onChange={e=>setChildrenCount(e.target.value)}/></label></>}
+          {category==='pool_sales'&&data.pool_tariff&&<PoolEstimate key={data.pool_tariff.current?.revision} price={data.pool_tariff.current} adults={adults} children={childrenCount} amount={amount}/>}
           <label className={styles.full}>Short note<input required maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder="What was paid or received?"/></label>
         </fieldset><button type="submit" className="primary" disabled={busy||!selected||!receipt||!amount||!note}>Save for owner review</button></form>
-      <div className={styles.card}><h2>My receipts today</h2>{data.entries.length===0?<p>No receipts recorded.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.account_label} · {r.receipt_no}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<span>{readable(r.status)}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.reviewed_at&&<span>Reviewed {manilaTime(r.reviewed_at)}</span>}</article>)}</div>
+      <div className={styles.card}><h2>My receipts today</h2>{data.entries.length===0?<p>No receipts recorded.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.account_label} · {r.receipt_no}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<ReceiptPrice row={r}/><span>{readable(r.status)}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.reviewed_at&&<span>Reviewed {manilaTime(r.reviewed_at)}</span>}</article>)}</div>
       <div className={styles.card}><h2>Online receipts, transfers and daily close</h2><ul><li>{data.online_status}</li><li>{data.transfer_status}</li><li>{data.close_status}</li></ul>
         {accountOptions.some(a=>a.key==='reception_drawer')&&<a href="/reception-transactions">Open verified Reception drawer summary</a>}
       </div>
     </>}
     {data?.mode==='owner'&&<>
+      {data.pool_tariff&&<PoolSettings schedule={data.pool_tariff} day={data.business_date} busy={busy||!!chosen} save={saveRates}/>}
       <section className={styles.card}><h2>Pending confirmation</h2><p>Check the original receipt and cash evidence before confirming. Staff evidence alone does not post money.</p>
-        {data.entries.length===0?<p>No receipts awaiting review.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.date} · {r.account_label} · {r.receipt_no}</span><span>{r.staff} · {r.note}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<button disabled={busy} {...focus.triggerProps(chosen?.id===r.id,()=>openReview(r))}>Review</button>
+        {data.entries.length===0?<p>No receipts awaiting review.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.date} · {r.account_label} · {r.receipt_no}</span><span>{r.staff} · {r.note}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<ReceiptPrice row={r}/><button disabled={busy} {...focus.triggerProps(chosen?.id===r.id,()=>openReview(r))}>Review</button>
         {chosen?.id===r.id&&<form className={styles.card} onSubmit={review} aria-label="Independent cash receipt review">
         <h2 {...focus.titleProps}>Review receipt #{chosen.id}</h2><p>{chosen.category_label} · {chosen.account_label}</p>
         <fieldset disabled={busy} className={styles.fields}>
@@ -110,7 +131,7 @@ function Work({user}) {
         </form>}
         </article>)}
       </section>
-      {data.history?.length>0&&<section className={styles.card}><h2>Recent reviews</h2>{data.history.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)} · {readable(r.status)}</strong><span>{r.account_label} · {r.receipt_no}</span><span>Recorded by {r.staff} · {manilaTime(r.captured_at)}</span><span>Reviewed by {r.reviewer||'Unavailable'} · {manilaTime(r.reviewed_at)}</span></article>)}</section>}
+      {data.history?.length>0&&<section className={styles.card}><h2>Recent reviews</h2>{data.history.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)} · {readable(r.status)}</strong><span>{r.account_label} · {r.receipt_no}</span><ReceiptPrice row={r}/><span>Recorded by {r.staff} · {manilaTime(r.captured_at)}</span><span>Reviewed by {r.reviewer||'Unavailable'} · {manilaTime(r.reviewed_at)}</span></article>)}</section>}
       <section className={styles.card}><h2>Category routing</h2>{data.categories.map(c=><div className={styles.entry} key={c.key}><strong>{c.type} · {c.label}</strong><span>{c.workflow==='manual'?'Manual cash only if assigned and mapped':c.workflow}</span></div>)}</section>
     </>}
   </section>
