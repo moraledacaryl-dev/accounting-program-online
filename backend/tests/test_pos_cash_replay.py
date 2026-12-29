@@ -80,3 +80,65 @@ def test_concurrent_insert_winner_must_match(db, monkeypatch, changed):
     assert misses == 0
     assert db.query(IntegrationReviewItem).count() == 1
     assert db.query(MoneyTransaction).count() == 0
+
+
+@pytest.mark.parametrize('voided', [False, True])
+def test_changed_pos_order_or_void_is_not_an_exact_retry(db, voided):
+    from app.api.integrations_pos_review import order, order_void
+
+    send = order_void if voided else order
+    body = dict(order_no='SALE-TEST', external_id='sale-uuid', order_uuid='sale-uuid')
+    if voided:
+        body['reason'] = 'Fictional correction'
+        changed = dict(body, reason='Different correction')
+    else:
+        line = dict(order_line_id=22, inventory_variant_id='variant-a', sku_code='SKU-A',
+                    quantity=2, unit_price=50, line_total=100)
+        body['lines'] = [line]
+        changed = dict(body, lines=[dict(line, order_line_id=23, sku_code='SKU-B')])
+    first = send(body, db, None)
+    with pytest.raises(HTTPException) as conflict:
+        send(changed, db, None)
+    assert conflict.value.status_code == 400
+    assert send(body, db, None)['id'] == first['id']
+    assert db.query(IntegrationReviewItem).one().financial_effect == 'reference_only'
+    assert db.query(MoneyTransaction).count() == 0
+
+
+@pytest.mark.parametrize('refund', [False, True])
+def test_equal_amount_does_not_prove_the_original_posting(db, refund):
+    from app.models.entities import FinancialAccount, JournalEntry, JournalLine
+    from app.services.integration_linkage_audit_service import accepted_linkage_audit
+
+    body = message(refund)
+    db.add(FinancialAccount(id=1, name='Fictional', code='TEST', account_type='ewallet'))
+    db.flush()
+    cashflow(body, db, None)
+    row = db.query(IntegrationReviewItem).one()
+    assert accepted_linkage_audit(db)['total_accepted'] == 0
+    tx = MoneyTransaction(financial_account_id=1, module='pos', direction=body['direction'],
+                          amount=body['amount'], status='posted', reference_no='pos:'+row.source_event_id,
+                          linked_record_type=row.source_entity_type, linked_record_id=body['linked_record_id'])
+    journal = JournalEntry(source_module='pos', status='posted', reference_no=f'POS-CASH-{row.id}')
+    db.add_all([tx, journal])
+    db.flush()
+    db.add_all([JournalLine(journal_entry_id=journal.id, account_code='A', account_name='A', debit=tx.amount),
+                JournalLine(journal_entry_id=journal.id, account_code='B', account_name='B', credit=tx.amount)])
+    row.status = 'accepted'
+    row.accepted_transaction_id, row.accepted_journal_entry_id = tx.id, journal.id
+    db.commit()
+    assert accepted_linkage_audit(db)['verified_record_links'] == 1
+    for obj, field, wrong, kind in [(tx, 'reference_no', 'OTHER', 'transaction'),
+                                    (tx, 'linked_record_id', 999, 'transaction'),
+                                    (journal, 'reference_no', 'POS-CASH-999', 'journal')]:
+        original = getattr(obj, field)
+        setattr(obj, field, wrong)
+        db.commit()
+        result = accepted_linkage_audit(db)
+        assert result['verified_record_links'] == 0 and result['needs_review'] == 1
+        assert result['findings'][0]['target_kind'] == kind
+        assert result['findings'][0]['review_id'] == row.id
+        setattr(obj, field, original)
+    journal.is_reversed = True
+    db.commit()
+    assert accepted_linkage_audit(db)['reversed_targets'] == 1
