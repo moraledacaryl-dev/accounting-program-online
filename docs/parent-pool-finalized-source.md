@@ -8,6 +8,10 @@ With the original flags alone, only a revalidated complete register can supply t
 
 Before certification, optional `reported_pool_receipts` covers only recorded Pool reports. Each of `cash` and `gcash` has a submitted group and a verified subset. Each group is null when absent, or contains integer receipt_count, centavos, adults and children. Linked transactions supply evidence once. A confirmed online credit awaiting canonical linkage stays pending. Verified cash requires original receipt proof as well as independent approval. The full register still requires all three tenders, including bank transfers. Neither receipt identities nor receiving accounts leave this parent route.
 
+Before reporting a pending online payment, Accounting checks the original submission, including the wallet and amount. Unresolved online rate exceptions hold the summary. Cash and online reports with saved rates must still match their original rate revision. Earlier receipts are never repriced using today's rates.
+
+A transfer into or out of Pool Money on the Manila business date holds the entire intraday payment summary, including GCash. The same rule applies at close. Review the original transfer and custody evidence in the owner Pool cash review. A reversal remains visible for review and does not clear the hold. Never re-enter receipts or delete transfer history to restore totals.
+
 Ambiguous duplicates, discrepancies, unverified mapping changes, reversals and unresolved adjustments hold the source. Resolve cash in Daily Cash and Pool cash proof, and online credits in Reception payments. The owner’s Pool register links to both proof pages by business date. Security differences and count corrections stay in Operations. A register check cannot establish admission prices or physical attendance.
 
 ## Protected release only

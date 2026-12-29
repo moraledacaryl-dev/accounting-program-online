@@ -1,6 +1,7 @@
-from datetime import date,datetime
+from datetime import date,datetime,timedelta
 from decimal import Decimal
 import base64,json
+import pytest
 from fastapi.testclient import TestClient
 
 from test_daily_cash_entry import PATH, entry, h
@@ -8,8 +9,10 @@ from test_pool_cash_certification import ctx,fixture_window,ph,P as CASH
 from app.api.deps import get_current_user
 from app.db.database import get_db
 from app.main import app
+from app.models.entities import AccountTransfer, SystemSetting
 from app.models.entities import FinancialAccount,ExternalEmployeeReference,TaxonomyNode,MoneyTransaction
 from app.models.pool_complete_day import PoolCompleteDayEvidence
+from app.services import pool_tariff
 from app.services import pool_complete_day as complete,reception_payment_observation as payment
 
 E='/api/reception-payment-observations'
@@ -226,6 +229,87 @@ def test_configuration_pin_keeps_exact_window_and_mappings_across_days(ctx, monk
     other = scope(today)
     other['friendly_destinations'][0]['id'] += 1
     assert complete.configuration_revision(other) != pin
+
+
+@pytest.mark.parametrize("source,target,reversed_entry,days_ago,expected", [
+    (21, 22, False, 0, 503),
+    (22, 21, False, 0, 503),
+    (21, 22, True, 0, 503),
+    (21, 22, False, 1, 200),
+    (99, 22, False, 0, 200),
+])
+def test_intraday_transfer_scope(ctx, monkeypatch, source, target, reversed_entry, days_ago, expected):
+    db, client, _, _ = ctx
+    _, payload, _, receipt = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    read = intraday_client(ctx, monkeypatch, day)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED', 'true')
+    receipt['reported_destination_key'] = 'dad_gcash'
+    assert client.post(E+'/submit', headers=eh(11), json=receipt).status_code == 200
+    before = read().json()
+    assert before['cash']['submitted'] and before['gcash']['submitted']
+    when = (date.fromisoformat(day) - timedelta(days=days_ago)).isoformat()
+    db.add(AccountTransfer(transfer_date=when, transfer_at=when+'T09:10',
+        from_account_id=source, to_account_id=target, amount=50, reference_no='FICT-UNRELATED',
+        status='posted', posted_at=when, created_by='fictional-owner',
+        approved_by='fictional-owner', is_reversed=reversed_entry))
+    db.commit()
+    result = read()
+    assert result.status_code == expected
+    assert result.headers['cache-control'] == 'private, no-store'
+    assert 'FICT' not in result.text
+    if expected == 503:
+        assert 'centavos' not in result.text
+    else:
+        for tender in ('cash', 'gcash'):
+            assert result.json()[tender] == before[tender]
+
+
+@pytest.mark.parametrize("tender,approved", [("cash", False), ("cash", True), ("gcash", False)])
+def test_intraday_rechecks_original_rate(ctx, monkeypatch, tender, approved):
+    db, client, state, _ = ctx
+    _, payload, _, receipt = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    read = intraday_client(ctx, monkeypatch, day)
+    for flag in ('PARENT_POOL_INTRADAY', 'POOL_TARIFF', 'ONLINE_POOL_TARIFF'):
+        monkeypatch.setenv('ACCOUNTING_'+flag+'_ENABLED', 'true')
+    revision = pool_tariff.save(db, 21, db.get(complete.User, 1), pool_tariff.Change(
+        effective_from=day, adult_centavos=15000, child_centavos=10000, previous_revision=0))['revision']
+    if tender == 'cash':
+        response = client.post(PATH+'/submit', headers=h(11), json=entry(
+            receipt_no='FICT-RATE-2', tariff_revision=revision))
+        expected = 90000
+    else:
+        response = client.post(E+'/submit', headers=eh(11), json=dict(
+            receipt, amount='250.00', tariff_revision=revision))
+        expected = 25000
+    assert response.status_code == 200, response.text
+    assert read().json()[tender]['submitted']['centavos'] == expected
+    if approved:
+        state['id'] = 1
+        review = client.post(PATH+'/owner/'+str(response.json()['id'])+'/review', headers=h(1),
+            json=dict(decision='approve', receipt_no='FICT-RATE-2', amount='450',
+                      reason='Checked fictional original', pool_adults=3, pool_children=0))
+        assert review.status_code == 200, review.text
+        assert read().json()['cash']['submitted']['centavos'] == expected
+    original = db.get(SystemSetting, revision)
+    original.value_json = json.dumps(dict(json.loads(original.value_json), adult_centavos=16000))
+    db.commit()
+    held = read()
+    assert held.status_code == 503
+    assert 'centavos' not in held.text
+
+
+def test_intraday_holds_changed_unconfirmed_wallet_report(ctx, monkeypatch):
+    db, client, _, _ = ctx
+    _, payload, _, receipt = open_day(ctx, monkeypatch)
+    read = intraday_client(ctx, monkeypatch, payload['business_date'])
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED', 'true')
+    assert client.post(E+'/submit', headers=eh(11), json=receipt).status_code == 200
+    assert read().json()['gcash']['submitted']['centavos'] == 25025
+    db.query(complete.Observation).one().amount = Decimal('750.25')
+    db.commit()
+    assert read().status_code == 503
 
 
 def test_intraday_adjustments_and_stale_credit_hold(ctx, monkeypatch):

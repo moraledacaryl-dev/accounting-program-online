@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from sqlalchemy import or_, select
 
-from app.services import pool_complete_day as register
+from app.services import pool_complete_day as register, pool_online_tariff
 from app.services.pool_complete_day import (CashEntry, Observation, Totals, Tx, User,
                                             cash, online, payment, policy, require)
 
@@ -35,6 +35,7 @@ def _cash_reports(db, day, ctx):
                 cash.lane.reviewer(cfg, reviewer)
                 continue
             require(tx.status == 'pending_approval' and len(tx.notes.splitlines()) == 1)
+            cash.check_original_rate(db, tx, meta)
         register.check_cash_reference(db, tx)
         yield ('cash', tx.reference_no, tx.amount, meta['pool_adults'], meta['pool_children'], proof is not None)
 
@@ -60,6 +61,10 @@ def _online_reports(db, day, access, scope):
         if status == 'reported_only':
             require(row.status == 'unconfirmed' and not row.has_candidate_duplicate
                     and row.revision == 1 and row.existing_transaction_id is None)
+            # Unconfirmed rows have no owner proof yet. Recheck the original
+            # submission fingerprint and any attached rate before reporting.
+            evidence = pool_online_tariff.read(db, row)
+            require(not pool_online_tariff.hold(evidence))
         if status != 'verified_linked':
             refs = (row.online_reference, row.issuer_receipt_no, row.verified_credit_reference)
             require(not payment._other_observation_candidates(db, refs, row.id))
@@ -92,6 +97,7 @@ def reports(db, day, pin):
     _, _, taxonomy, scope = register.source_binding(db, day, register.checked_policy(), ctx)
     require(register.configuration_revision(scope) == pin and register.now() >= ctx[3][1])
     # A refund, reversal or adjustment invalidates a gross-only projection.
+    cash.require_transfer_free_day(db, day, ctx[1])
     affected = select(Tx.id).where(
         Tx.transaction_date == day.isoformat(), Tx.module == taxonomy['module'],
         Tx.category == taxonomy['category'], Tx.subcategory == taxonomy['bucket'],
