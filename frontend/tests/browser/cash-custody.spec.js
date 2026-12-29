@@ -142,3 +142,48 @@ test('owner count review retains both notes and rollover date, discards external
   expect(posted).toHaveLength(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
+
+for(const scenario of ['held','other box','duplicate','unchanged','lost response']){
+ test('overnight owner review readback: '+scenario,async({page})=>{
+  const row={id:25,account:'pool_money',label:'Pool Money',business_date:'2026-12-27',closing_business_date:'2026-12-28',
+    opening:'100.00',opened_at:'2026-12-27T15:50:00+00:00',closing:'250.00',closed_at:'2026-12-27T16:10:00+00:00',
+    opening_denominations:{bill_100:1},closing_denominations:{bill_200:1,bill_50:1},
+    actor:'fictional-rec',staff_id:'11',status:'Awaiting owner review'};
+  const saved={...row,status:'Needs review',review_reason:'Check envelope',reviewer:'fictional-owner',reviewed_at:'2026-12-28T16:05:00+00:00'};
+  const posted=[];
+  let entries=[row];
+  await page.setViewportSize({width:scenario==='held'?390:768,height:900});
+  await page.route('**/api/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(path==='/api/auth/me')return route.fulfill({json:{id:1,username:'fictional-owner',role:'owner',permissions:[]}});
+    if(path==='/api/auth/csrf')return route.fulfill({json:{csrf_token:'fixture'}});
+    if(path.endsWith('/cash-custody/today'))return route.fulfill({json:{mode:'owner',business_date:'2026-12-29',entries}});
+    if(path.endsWith('/cash-custody/25/review')){
+      posted.push(req.postDataJSON());
+      entries=scenario==='duplicate'?[saved,saved]:scenario==='unchanged'?[row]:[saved];
+      if(scenario==='lost response')return route.abort('failed');
+      return route.fulfill({json:scenario==='other box'?{...saved,account:'vault'}:saved});
+    }
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/cash-custody');
+  await page.getByRole('button',{name:'Review: Pool Money'}).click();
+  await page.getByLabel('Decision').selectOption('held');
+  await page.getByLabel('Review reason').fill('Check envelope');
+  await page.getByRole('button',{name:'Save review'}).click();
+  if(scenario==='held'){
+    await expect(page.getByText('Review saved. No ledger change.')).toBeVisible();
+  }else{
+    await expect(page.getByText(/Review not confirmed/)).toBeVisible();
+    await expect(page.getByText(/Review saved/)).toHaveCount(0);
+    entries=[saved];
+    await page.getByRole('button',{name:'Check access'}).click();
+  }
+  await expect(page.getByText('Pool Money · Needs review')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Save review'})).toHaveCount(0);
+  expect(posted).toEqual([{decision:'held',opening:null,closing:null,reason:'Check envelope',snapshot:{
+    account:row.account,business_date:row.business_date,closing_business_date:row.closing_business_date,
+    closed_at:row.closed_at,review_date:'2026-12-29'}}]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ });
+}
