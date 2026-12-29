@@ -13,3 +13,5 @@
 .entry span{font-size:.92rem}
 .page button,.page a{min-height:44px}
 @media(max-width:540px){.fields{grid-template-columns:1fr}.header{align-items:center}.card{padding:12px}}
+.rateForm{display:grid;gap:12px;padding-top:12px}
+.card summary{cursor:pointer;min-height:44px;display:list-item;line-height:44px;font-weight:600}

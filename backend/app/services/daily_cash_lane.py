@@ -10,6 +10,7 @@ import os
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -20,6 +21,7 @@ from app.core.business_clock import business_today
 from app.models.entities import AccountTransfer, ExternalEmployeeReference, FinancialAccount, MoneyTransaction, TaxonomyNode
 from app.models.reception_payment import ReceptionPaymentObservation
 from app.schemas.cashflow import CashflowActionPayload, MoneyTransactionCreate
+from app.services import pool_tariff
 from app.services.auth_service import is_integration_username
 from app.services.bir_service import ensure_date_unlocked
 from app.services.cashflow_service import create_money_transaction, _ensure_cash_day_open
@@ -197,6 +199,9 @@ class EntryInput(BaseModel):
     pool_adults: int|None=Field(default=None,ge=0,le=1000,strict=True)
     pool_children: int|None=Field(default=None,ge=0,le=1000,strict=True)
 
+    tariff_revision: int|None=Field(default=None,strict=True,gt=0)
+    tariff_exception: Literal['discount','exception']|None=None
+
     @field_validator('receipt_no')
     @classmethod
     def receipt_number(cls,value):
@@ -222,28 +227,26 @@ class ReviewInput(BaseModel):
     pool_adults: int|None=Field(default=None,ge=0,le=1000,strict=True)
     pool_children: int|None=Field(default=None,ge=0,le=1000,strict=True)
 
-def marker(payload,grant,user):
+def marker(payload,grant,user,tariff=None):
     meta={'actor':user.id,'staff':grant['staff_id'],'account':payload.account,'category':payload.category,'note':payload.note,'pool_adults':payload.pool_adults,'pool_children':payload.pool_children}
+    if tariff:
+        meta['pool_tariff']=tariff
     return json.dumps(meta,ensure_ascii=True,separators=(',',':'),sort_keys=True)
 
 def row_meta(row):
+    # Approval appends its audit on the next line. Never reprice legacy rows.
     try:
-        data=json.loads(row.notes or '')
-        if set(data)!={'actor','staff','account','category','note','pool_adults','pool_children'}:
+        data=json.loads((row.notes or '').splitlines()[0])
+        fields={'actor','staff','account','category','note','pool_adults','pool_children'}
+        if set(data) not in (fields, fields | {'pool_tariff'}):
             raise ValueError()
         if data['account'] not in ACCOUNTS or data['category'] not in CATEGORY:
             raise ValueError()
+        if 'pool_tariff' in data:
+            pool_tariff.check_snapshot(row,data)
         return data
-    except (ValueError,TypeError,AttributeError):
-        # Canonical approve/cancel appends a reason to the note after the
-        # first line. Preserve the original immutable submission metadata.
-        try:
-            data=json.loads((row.notes or '').splitlines()[0])
-            if set(data)!={'actor','staff','account','category','note','pool_adults','pool_children'} or data['account'] not in ACCOUNTS or data['category'] not in CATEGORY:
-                raise ValueError()
-            return data
-        except (ValueError,TypeError,AttributeError,IndexError):
-            fail(503,'Stored cash evidence requires review.')
+    except (ValueError,TypeError,AttributeError,KeyError,IndexError,HTTPException):
+        fail(503,'Stored cash evidence requires review.')
 
 def prior_review(row):
     # Canonical approval/cancellation appends the reason; later reversal
@@ -270,6 +273,8 @@ def project(row,owner=False):
           'receipt_no':row.reference_no,'note':meta['note'],'status':row.status,
           'pool_adults':meta['pool_adults'],'pool_children':meta['pool_children'],
           'captured_at':row.transaction_at,'reviewed_at':review['reviewed_at'] if review else None}
+    if 'pool_tariff' in meta:
+        data['pool_tariff']=meta['pool_tariff']
     if owner:
         data['staff']=row.created_by
         data['reviewer']=review['reviewer'] if review else None
@@ -305,7 +310,10 @@ def own_scope(db,scope,user):
     rows=db.execute(select(MoneyTransaction).where(MoneyTransaction.external_source==SOURCE,
         MoneyTransaction.created_by==user.username,MoneyTransaction.transaction_date==day).order_by(MoneyTransaction.id.desc()).limit(100)).scalars().all()
     own=[project(row) for row in rows if row_meta(row)['actor']==user.id and row_meta(row)['staff']==grant['staff_id']]
-    return {'mode':'staff','business_date':day,'accounts':choices,'entries':own,
+    tariff={}
+    if pool_tariff.enabled() and 'pool_sales' in grant['accounts'].get('pool_money',[]):
+        tariff['pool_tariff']=pool_tariff.schedule(db,scope['accounts']['pool_money']['id'],day)
+    return {**tariff,'mode':'staff','business_date':day,'accounts':choices,'entries':own,
             'close_status':'Opening and closing counts require verified custody and owner-approved opening evidence.',
             'online_status':'Online receipts use the separate evidence workflow after named receiving-account verification.',
             'transfer_status':'Use the authorized account transfer workflow; do not record a transfer as income or expense.'}
@@ -327,9 +335,15 @@ def submit(db,scope,user,payload):
     if CATEGORY[payload.category][2]!='manual':
         fail(403,'Use the authoritative workflow for this category.')
     ext_id=hashlib.sha256(payload.receipt_no.encode()).hexdigest()
-    metadata=marker(payload,grant,user)
     existing=db.execute(select(MoneyTransaction).where(MoneyTransaction.external_source==SOURCE,
         MoneyTransaction.external_id==ext_id)).scalar_one_or_none()
+    if existing and (existing.created_by!=user.username or existing.financial_account_id!=row_account.id):
+        fail(409,'Receipt already recorded or changed. Ask the owner to review.')
+    original=row_meta(existing).get('pool_tariff',{}) if existing else None
+    if not existing and payload.business_date!=business_today():
+        fail(409,'Business day changed. Refresh before recording cash.')
+    tariff=pool_tariff.for_entry(db,row_account.id,payload,original)
+    metadata=marker(payload,grant,user,tariff)
     if existing:
         if (existing.created_by==user.username and existing.transaction_date==payload.business_date
                 and existing.financial_account_id==row_account.id and row_meta(existing)==json.loads(metadata)
@@ -370,7 +384,11 @@ def owner_scope(db,scope,user):
          MoneyTransaction.status=='pending_approval').order_by(MoneyTransaction.id.asc()).limit(100)).scalars().all()
     history=db.execute(select(MoneyTransaction).where(MoneyTransaction.external_source==SOURCE,
         MoneyTransaction.status.in_(['approved','posted','cancelled','reversed'])).order_by(MoneyTransaction.id.desc()).limit(25)).scalars().all()
-    return {'mode':'owner','business_date':business_today(),'entries':[project(row,True) for row in rows],
+    day=business_today()
+    tariff={}
+    if pool_tariff.enabled() and 'pool_money' in scope['accounts'] and 'pool_sales' in scope['categories']:
+        tariff['pool_tariff']=pool_tariff.schedule(db,account(db,scope,'pool_money').id,day,True)
+    return {**tariff,'mode':'owner','business_date':day,'entries':[project(row,True) for row in rows],
             'history':[project(row,True) for row in history],
             'categories':[{'key':k,'type':v[0],'label':v[1],'workflow':v[2]} for k,v in CATEGORY.items()]}
 
@@ -401,6 +419,9 @@ def owner_review(db,scope,user,transaction_id,payload):
             if (payload.pool_adults is None or payload.pool_children is None or
                     (payload.pool_adults,payload.pool_children)!=(meta['pool_adults'],meta['pool_children'])):
                 fail(422,'Check the paid adult and child quantities on the original receipt independently.')
+            if 'pool_tariff' in meta:
+                pool_tariff.verify_original(db,row,meta['pool_tariff'])
+                reason += ' (rate check: '+meta['pool_tariff']['kind']+')'
             reason += f' (verified paid adults={payload.pool_adults}; paid children={payload.pool_children})'
         elif payload.pool_adults is not None or payload.pool_children is not None:
             fail(422,'Admission quantities apply only to pool receipts.')
