@@ -24,7 +24,7 @@ from app.models.entities import (
 )
 from app.models.reception_payment import ReceptionPaymentObservation as Observation, ReceptionPaymentDecision
 from app.services import reception_daily_scope as policy
-from app.services import pool_online_purpose as pool
+from app.services import pool_online_purpose as pool, pool_online_tariff as prices
 from app.services.attachment_security_service import inspect_attachment_content, scan_quarantined_file
 
 MAX_IMAGE = 2 * 1024 * 1024
@@ -56,6 +56,8 @@ class PaymentInput(BaseModel):
     pool_adults: int | None = Field(default=None,ge=0,le=1000,strict=True)
     pool_children: int | None = Field(default=None,ge=0,le=1000,strict=True)
     pool_service_date: date | None = None
+    tariff_revision: int | None = Field(default=None, strict=True, gt=0)
+    tariff_exception: Literal['discount','exception'] | None = None
 
 
 class DecisionInput(BaseModel):
@@ -144,6 +146,13 @@ def staff_destinations(db,user_id):
     if pool.enabled():
         if not options: raise HTTPException(503,'Verify the five friendly receiving accounts first.')
         result['pool_purpose_enabled']=True
+        if prices.enabled():
+            try:
+                _, day, price = prices.current(db)
+                result['pool_tariff'] = dict(day=day, current=price)
+            except HTTPException:
+                # A missing Pool mapping must not disable unrelated online receipts.
+                result['pool_tariff'] = dict(unavailable=True)
     return result
 
 
@@ -339,15 +348,17 @@ def submit_observation(db, user_id, payload):
     if reported:
         canonical['reported_destination']={k:reported[k] for k in ('key','label','id','code')}
     if purpose:canonical['purpose']=json.loads(pool.canonical(purpose))
-    fingerprint = _key(canonical)
+    base_hash = _key(canonical)
     def prior():
         return db.execute(select(Observation).where(
             Observation.actor_id == user_id, Observation.request_key == request_key)).scalar_one_or_none()
     existing = prior()
     if existing:
-        if existing.payload_hash == fingerprint and existing.canonical_staff_id == staff_id:
+        if existing.canonical_staff_id == staff_id and prices.replay(db, existing, payload, base_hash):
             return _serialize(existing)
         raise HTTPException(409, 'This submission key belongs to different evidence. Do not retry it.')
+    evidence = prices.capture(db, payload)
+    fingerprint = prices.fingerprint(base_hash, evidence, user_id, staff_id, request_key)
     online_key = _reference_key('online', payload.payment_date, payload.method, online)
     # Receipt numbering may be issuer-specific; treat same date/reference as ambiguous across methods.
     receipt_key = _reference_key('receipt', payload.payment_date, 'receipt', receipt)
@@ -365,9 +376,11 @@ def submit_observation(db, user_id, payload):
                       missing_reference_reason=missing_reason, booking_reference=_clean(payload.booking_reference),
                       folio_reference=_clean(payload.folio_reference), note=_clean(payload.note), photo_mime=payload.photo_mime if photo else None,
                       photo_sha256=photo_sha, photo_bytes=photo,
-                      status='discrepancy' if duplicate else 'unconfirmed', has_candidate_duplicate=duplicate, revision=1, **purpose)
+                      status='discrepancy' if duplicate or prices.hold(evidence) else 'unconfirmed', has_candidate_duplicate=duplicate, revision=1, **purpose)
     db.add(row)
     try:
+        if evidence:
+            prices.attach(db, row, evidence)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -519,6 +532,14 @@ def owner_detail(db,user_id,observation_id):
     result=_serialize(row,owner=True)
     if row.payment_purpose=='pool':
         result['pool_evidence_status']=pool.verification(db,row)
+        try:
+            evidence = prices.read(db, row)
+            if evidence:
+                result['pool_tariff'] = evidence['snapshot']
+                result['pool_price_hold'] = prices.hold(evidence)
+        except HTTPException:
+            result['pool_price_hold'] = prices.HOLD
+            result['pool_evidence_status'] = 'held'
         result['pool_later_link_available']=pool.later_link_enabled() and result['pool_evidence_status']=='received_pending_canonical'
     history=db.execute(select(ReceptionPaymentDecision).where(
         ReceptionPaymentDecision.observation_id==row.id).order_by(ReceptionPaymentDecision.revision)).scalars()

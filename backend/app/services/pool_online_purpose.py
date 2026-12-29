@@ -19,7 +19,7 @@ from app.models.pool_online_proof import PoolOnlineFirstEntryEvidence as Proof
 from app.models.pool_online_canonical_link import PoolOnlineCanonicalLink as Link
 from app.models.pool_cash_certification import PoolFirstEntryEvidence as CashProof
 from app.services.pool_receipt_evidence import MANILA
-from app.services import reception_daily_scope as policy
+from app.services import reception_daily_scope as policy, pool_online_tariff as prices
 
 def fail(code,message):raise HTTPException(code,message,headers={'Cache-Control':'no-store, private'})
 def require(ok,message='Pool payment proof needs review.',code=409):
@@ -106,6 +106,10 @@ def prepare(db,row,decision,values,tx=None):
         require(not extras,'Pool proof is only for an actual Pool payment confirmation.',422)
         return None
     require(enabled(),'Pool payment proof is unavailable.',503)
+    evidence = prices.read(db, row)
+    reason = prices.hold(evidence)
+    if reason:
+        fail(409, reason)
     actual=decision.pool_first_entry_at
     require(actual is not None and actual.utcoffset() is not None and actual<=now(),
             'Enter the actual first-entry time from the original admission receipt.',422)
@@ -129,6 +133,8 @@ def prepare(db,row,decision,values,tx=None):
           'review_revision':values['revision'],'credit':credit,'actual_first_entry_at':actual.isoformat(),
           'original_receipt_photo_sha256':image_hash,'canonical_transaction_id':tx.id if tx else None,
           'canonical_hash':tx_hash,'verified_at':values['reviewed_at'].isoformat()}
+    if evidence:
+        data['pool_tariff'] = evidence['snapshot']
     return Proof(observation_id=row.id,owner_id=values['reviewer_id'],review_revision=values['revision'],
                  canonical_transaction_id=tx.id if tx else None,canonical_hash=tx_hash,
                  evidence_json=canonical(data),evidence_hash=digest(data),photo_mime=decision.pool_receipt_photo_mime,
@@ -155,6 +161,9 @@ def verification(db,row):
         require(digest(data)==proof.evidence_hash and sha256(proof.photo_bytes).hexdigest()==proof.photo_sha256)
         require(not db.execute(select(CashProof.id).where(CashProof.photo_sha256==proof.photo_sha256).limit(1)).first(),
                 'Admission receipt has conflicting cash evidence. Hold for review.')
+        if 'pool_tariff' in data:
+            evidence = prices.read(db, row)
+            require(evidence and evidence['snapshot'] == data['pool_tariff'] and not prices.hold(evidence))
         reported=json.loads(canonical(report_snapshot(row)))
         require(data['reported']==reported and data['reported_payload_hash']==row.payload_hash and data['owner_id']==proof.owner_id
                 and data['review_revision']==proof.review_revision and data['actor_id']==row.actor_id
