@@ -79,3 +79,74 @@ def test_cafe_profile_cannot_request_reception_online(ctx):
     assert c.post(P+'/review',headers=h(1),json=p).status_code==422
     r=c.post(P+'/review',headers=h(1),json={**p,'online_receipts':False})
     assert r.status_code==200,r.text
+
+
+def current(c):
+    response = c.get(P+'/readiness', headers=h(1))
+    assert response.status_code == 200, response.text
+    assert 'no-store' in response.headers['cache-control']
+    return response.json()['drafts'][0]
+
+
+def test_owner_rechecks_original_pair_without_replacing_history(ctx, monkeypatch):
+    db, state, c = ctx
+    assert c.post(P+'/review', headers=h(1), json=payload()).status_code == 200
+    original = db.query(AuditEvent).filter_by(action=ACTION).one().after_json
+    assert current(c)['current_identity'] == 'Password change required'
+    db.get(User,11).must_change_password = False
+    db.add(FinancialAccount(id=501, name='Private fixture', code='PRIVATE-DEST', account_type='bank',
+                            currency='PHP', is_active=True, requires_physical_count=False))
+    db.commit()
+    assert current(c)['online_link'] == 'Workflow off'
+    for key, value in {
+        'DAILY_SCOPE_ENABLED':'true', 'CASH_ACCOUNT_ID':'21', 'CASH_ACCOUNT_CODE':'FICT-DRAWER',
+        'DAILY_STAFF_USER_LINKS_JSON':'{"11":"101"}', 'DAILY_REVIEWER_IDS_JSON':'["1"]',
+        'PAYMENT_OBSERVATIONS_ENABLED':'true', 'PAYMENT_DESTINATIONS_JSON':'{"501":"PRIVATE-DEST"}',
+    }.items():
+        monkeypatch.setenv('ACCOUNTING_RECEPTION_'+key, value)
+    row = current(c)
+    assert row['online_link'] == 'Named link matches'
+    assert row['current_identity'] == 'Matches Accounting and imported Staff record'
+    assert 'password change' in row['blockers'][0]
+    assert 'PRIVATE-DEST' not in c.get(P+'/readiness',headers=h(1)).text
+    for links, expected in [('{"14":"101"}','Named link missing'), ('{"11":"102"}','Staff ID differs from review'),
+                            ('{"11":"101","14":"101"}','Configuration unverified')]:
+        monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_STAFF_USER_LINKS_JSON',links)
+        assert current(c)['online_link'] == expected
+    db.add(FinancialAccount(id=22, name='Other drawer', code='OTHER', account_type='cash_drawer',
+                            currency='PHP', is_active=True, requires_physical_count=True, requires_daily_reconciliation=True))
+    db.commit()
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_STAFF_USER_LINKS_JSON','{"11":"101"}')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID','22')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE','OTHER')
+    assert current(c)['online_link'] == 'Drawer differs from review'
+    assert db.query(AuditEvent).filter_by(action=ACTION).one().after_json == original
+    assert c.get(P+'/readiness', headers=h(11)).status_code == 409
+    state['id'] = 11
+    denied = c.get(P+'/readiness', headers=h(11))
+    assert denied.status_code == 403 and 'current_identity' not in denied.text
+
+
+@pytest.mark.parametrize('change,expected', [
+    ('disabled','Accounting login disabled'), ('rename','Accounting login or permissions changed'),
+    ('missing','Staff ID missing from import'), ('duplicate','Duplicate Staff ID in import'),
+    ('inactive','Staff ID inactive in import'), ('department','Staff details changed or do not match'),
+])
+def test_drift_never_rematches_by_name(ctx, change, expected):
+    db, _, c = ctx
+    assert c.post(P+'/review', headers=h(1), json=payload()).status_code == 200
+    local = db.get(User,11)
+    local.must_change_password = False
+    ref = db.query(ExternalEmployeeReference).filter_by(source_staff_id='101').one()
+    if change == 'disabled': local.is_active = False
+    if change == 'rename': local.username = 'fictional-renamed'
+    if change == 'missing': db.delete(ref)
+    if change == 'inactive': ref.active = False
+    if change == 'department': ref.department = 'Security'
+    if change == 'duplicate':
+        db.add(ExternalEmployeeReference(external_source=ref.external_source,source_staff_id='101',
+            employee_code='DUP',display_name=ref.display_name,department='Reception',active=True))
+    db.commit()
+    result = current(c)
+    assert result['current_identity'] == expected
+    assert result['online_link'] == 'Identity check required'

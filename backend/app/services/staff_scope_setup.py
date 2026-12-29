@@ -1,6 +1,7 @@
 """Owner-reviewed readiness evidence only. Never grants access or edits env/roles."""
 from datetime import datetime,timezone
 import json,os,re
+from fastapi import HTTPException
 from pydantic import BaseModel,ConfigDict,Field,field_validator
 from typing import Literal
 from sqlalchemy import select
@@ -49,13 +50,17 @@ def no_generic_roles(db,uid):
         if has_allowed is not None:return False
     return True
 
-def canonical(db):
+def reference_groups(db):
     rows=db.execute(select(ExternalEmployeeReference.source_staff_id,ExternalEmployeeReference.employee_code,ExternalEmployeeReference.display_name,
         ExternalEmployeeReference.department,ExternalEmployeeReference.primary_department,ExternalEmployeeReference.active)
         .where(ExternalEmployeeReference.external_source==SOURCE).order_by(ExternalEmployeeReference.employee_code)).all()
     groups={}
     for row in rows:
         if row.source_staff_id:groups.setdefault(row.source_staff_id,[]).append(row)
+    return groups
+
+def canonical(db, groups=None):
+    if groups is None:groups=reference_groups(db)
     return {key:rs[0] for key,rs in groups.items() if len(rs)==1 and rs[0].active}
 
 def profile_match(ref,profile):
@@ -98,12 +103,85 @@ def flags():
         'custody':os.getenv('ACCOUNTING_CASH_CUSTODY_ENABLED')=='true',
         'online_receipts':os.getenv('ACCOUNTING_RECEPTION_PAYMENT_OBSERVATIONS_ENABLED','').lower()=='true'}
 
+def _identity_status(review, local, refs, bare):
+    if not local:
+        return 'Accounting login missing'
+    if not local.is_active:
+        return 'Accounting login disabled'
+    if local.role != 'staff' or local.username != review.get('username') or not bare:
+        return 'Accounting login or permissions changed'
+    if not refs:
+        return 'Staff ID missing from import'
+    if len(refs) != 1:
+        return 'Duplicate Staff ID in import'
+    ref = refs[0]
+    if not ref.active:
+        return 'Staff ID inactive in import'
+    if (any(getattr(ref, k) != review.get(k) for k in ('employee_code','department','primary_department'))
+            or review.get('profile') not in PROFILES or not profile_match(ref, review['profile'])
+            or not accounts.normalized(local.full_name or '')
+            or accounts.normalized(local.full_name) != accounts.normalized(ref.display_name or '')):
+        return 'Staff details changed or do not match'
+    if local.must_change_password:
+        return 'Password change required'
+    return None
+
+
+def _current_checks(db, saved, groups, bare):
+    """Compare only previously reviewed pairs. Never use a draft for authorization."""
+    if not saved:
+        return
+    from app.services import reception_payment_observation as payments, reception_daily_scope as policy
+    ids = [r['local_user_id'] for r in saved]
+    rows = db.execute(select(User.id, User.username, User.full_name, User.role, User.is_active, User.must_change_password)
+                      .where(User.id.in_(ids))).all()
+    local = {r.id:r for r in rows}
+    scope = None
+    unavailable = 'Unknown'
+    if any(item.get('online_receipts') for item in saved):
+        try:
+            scope = payments.require_payment_scope(db)
+        except HTTPException as exc:
+            unavailable = 'Workflow off' if exc.status_code == 404 else 'Configuration unverified'
+    links = dict(scope.staff_links) if scope else {}
+    for item in saved:
+        uid, sid = item['local_user_id'], item['canonical_staff_id']
+        problem = _identity_status(item, local.get(uid), groups.get(sid), bare.get(uid))
+        item['current_identity'] = problem or 'Matches Accounting and imported Staff record'
+        if not item.get('online_receipts'):
+            continue
+        if problem or item['profile'] != 'reception':
+            result = 'Identity check required'
+        elif scope is None:
+            result = unavailable
+        elif uid not in links:
+            result = 'Named link missing'
+        elif links[uid] != sid:
+            result = 'Staff ID differs from review'
+        else:
+            drawer = item.get('reviewed_accounts', {}).get('reception_drawer', {})
+            if (scope.drawer_id, scope.drawer_code) != (drawer.get('id'), drawer.get('code')):
+                result = 'Drawer differs from review'
+            else:
+                try:
+                    result = 'Named link matches' if policy.staff_actor(db, scope, uid) == sid else 'Unknown'
+                except HTTPException:
+                    result = 'Named link unverified'
+        item['online_link'] = result
+
+
 def readiness(db,user):
     accounts.owner(user)
-    saved,linked,canonical_linked=drafts(db);actual=canonical(db);maps=account_readiness(db)
+    saved,linked,canonical_linked=drafts(db)
+    groups=reference_groups(db)
+    actual=canonical(db,groups)
+    maps=account_readiness(db)
+    active=users(db)
+    bare={r.id:no_generic_roles(db,r.id) for r in active}
+    _current_checks(db,saved,groups,bare)
     return {'profiles':[{'key':key,'label':value['label'],'account_keys':list(value['boxes']),'online_receipts_allowed':key=='reception'} for key,value in PROFILES.items()],
       'users':[{'id':r.id,'username':r.username,'full_name':r.full_name,'password_change_required':bool(r.must_change_password),
-                'zero_generic_roles':no_generic_roles(db,r.id),'reviewed':r.id in linked} for r in users(db)],
+                'zero_generic_roles':bare[r.id],'reviewed':r.id in linked} for r in active],
       'canonical':[{'staff_id':sid,'employee_code':r.employee_code,'name':r.display_name,'department':r.department,'primary_department':r.primary_department,
                     'profiles':[p for p in PROFILES if profile_match(r,p)],'reviewed':sid in canonical_linked}
                     for sid,r in actual.items() if any(profile_match(r,p) for p in PROFILES)],
