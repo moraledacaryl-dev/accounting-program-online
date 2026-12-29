@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {trainingReadinessFor, readinessReviewDate} from '../lib/training-readiness.mjs';
+test('all existing role paths receive non-actionable guidance; unknown roles denied',()=>{
+  for(const role of ['front_desk','cashier','accounting_admin','manager','auditor','owner']){
+    const guide=trainingReadinessFor(role);
+    assert.ok(guide.title && guide.steps.length>0 && guide.answer);
+    assert.match(guide.note, /fictional local records/);
+    for(const step of guide.steps)assert.doesNotMatch(step,/https?:\/\//);
+  }
+  for(const role of [null,undefined,'staff','admin','__proto__','constructor','toString'])assert.equal(trainingReadinessFor(role),null);
+  assert.equal(readinessReviewDate,'29 December 2026');
+});
+test('only owner guide contains setup and evidence-only actions',()=>{
+  for(const role of ['front_desk','cashier','accounting_admin','manager','auditor']){
+    assert.doesNotMatch(trainingReadinessFor(role).steps.join(' '),/Save scope review|Account identity setup|Stage evidence only/);
+  }
+  const owner=trainingReadinessFor('owner').steps.join(' ');
+  assert.match(owner,/Save scope review records intent only; it does not grant access/);
+  assert.match(owner,/Evidence checked is still not posted/);
+});
+test('staff stays held and reception separates pool visitor types',()=>{
+  for(const role of ['front_desk','cashier'])assert.match(trainingReadinessFor(role).intro,/were not enabled for named staff/);
+  const front=trainingReadinessFor('front_desk').steps.join(' ');
+  assert.match(front,/Staying guests have complimentary pool access. Outside day visitors pay admission/);
+  assert.match(front,/Security entrance counts are separate/);
+  assert.match(front,/never edit a guard’s record/);
+  assert.doesNotMatch(trainingReadinessFor('cashier').steps.join(' '),/Security entrance counts/);
+});
