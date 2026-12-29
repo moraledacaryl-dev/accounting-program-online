@@ -132,7 +132,13 @@ def scoped_rows(db,day,account,mapping):
     return result
 
 
+def check_original_rate(db, row, meta):
+    if 'pool_tariff' in meta:
+        lane.pool_tariff.verify_original(db, row, meta['pool_tariff'])
+
+
 def approval(db,row,meta,window):
+    check_original_rate(db, row, meta)
     require(row.status=='approved' and row.posted_at and row.approved_by)
     review=lane.prior_review(row)
     require(review and type(review['reviewer_id']) is int and review['reviewer']==row.approved_by)
@@ -222,14 +228,18 @@ def read_entry(db,entry,row,meta,window,binding):
     return FirstEntry(a,instant(first['first_entry_at']),instant(first['recorded_at']),instant(first['approved_at']),entry.photo_sha256)
 
 
+def require_transfer_free_day(db, day, account):
+    transfers=db.execute(select(AccountTransfer.id).where(AccountTransfer.transfer_date==day.isoformat(),
+        or_(AccountTransfer.from_account_id==account.id,AccountTransfer.to_account_id==account.id)).limit(1)).scalar_one_or_none()
+    require(transfers is None,'Pool cash transfer or adjustment requires separate review. Close is held.')
+
+
 def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
     cfg,account,category,window,mapping,binding=ctx
     n=now()
     require(n>=window[2],'Pool operating window has not ended.')
     rows=scoped_rows(db,day,account,mapping)
-    transfers=db.execute(select(AccountTransfer.id).where(AccountTransfer.transfer_date==day.isoformat(),
-        or_(AccountTransfer.from_account_id==account.id,AccountTransfer.to_account_id==account.id)).limit(1)).scalar_one_or_none()
-    require(transfers is None,'Pool cash transfer or adjustment requires separate review. Close is held.')
+    require_transfer_free_day(db, day, account)
     entries=db.execute(select(Entry).where(Entry.business_date==day.isoformat(),Entry.account_id==account.id,Entry.window_key==window[0]).order_by(Entry.id).limit(1001)).scalars().all()
     require(len(entries)<=1000)
     exact={x.transaction_id:x for x in entries}
