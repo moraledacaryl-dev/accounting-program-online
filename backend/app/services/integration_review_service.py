@@ -198,16 +198,18 @@ def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
     return result
 
 
-def _pos_cash_replay(existing, payload):
+def _pos_evidence_replay(existing, payload):
     # Legacy POS collections use the paper/provider reference as their key.
     # Preserve those keys but never acknowledge different evidence as a retry.
-    if (existing.source_app != 'pos' or existing.source_entity_type != 'cashflow_transaction'
+    if (existing.source_app != 'pos' or existing.source_entity_type != payload.source_entity_type
             or existing.source_event_id != payload.source_event_id
             or existing.source_revision != payload.source_revision
             or existing.source_entity_id != payload.source_entity_id
             or existing.financial_effect != payload.financial_effect
             or existing.currency != payload.currency
             or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
+        if payload.source_entity_type != 'cashflow_transaction':
+            raise ValueError('POS order or void evidence changed. Review the original record.')
         raise ValueError('POS receipt or refund evidence changed. Review the original record.')
     return _serialize(existing)
 
@@ -218,12 +220,14 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate):
         payload = normalize_delivery(payload)
     validation = validate_review_payload(db, payload)
     source_app = payload.source_app.strip().lower()
-    pos_cash = source_app == 'pos' and payload.source_entity_type == 'cashflow_transaction'
+    pos_evidence = source_app == 'pos' and payload.source_entity_type in {
+        'cashflow_transaction', 'order_finalized', 'order_voided',
+    }
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
     if existing:
-        if pos_cash:
-            return _pos_cash_replay(existing, payload)
+        if pos_evidence:
+            return _pos_evidence_replay(existing, payload)
         if private_delivery and not same_delivery(existing,payload):
             raise ValueError('Expected-delivery receipt identity was reused with different evidence.')
         if is_delivery_row(existing) and not private_delivery:
@@ -262,10 +266,10 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate):
         db.flush()
     except IntegrityError:
         db.rollback()
-        if pos_cash:
+        if pos_evidence:
             winner = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if winner:
-                return _pos_cash_replay(winner, payload)
+                return _pos_evidence_replay(winner, payload)
         if private_delivery:
             existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if existing and same_delivery(existing,payload):
