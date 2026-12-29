@@ -77,3 +77,68 @@ test('opening and closing use exact Philippine piece totals without changing rev
   await expect(page.getByText('Closing denomination breakdown')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
+
+test('cash count draft is retained on same-day focus only, never moved to a new Manila day or custody record',async({page})=>{
+  let day='2026-12-29',observation=null,posted=[];
+  await page.route('**/api/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(path==='/api/auth/me')return route.fulfill({json:{id:11,username:'fictional-reception',role:'staff',permissions:[]}});
+    if(path==='/api/auth/csrf')return route.fulfill({json:{csrf_token:'fixture'}});
+    if(path.endsWith('/cash-custody/today'))return route.fulfill({json:{mode:'staff',business_date:day,boxes:[{key:'pool_money',label:'Pool Money',state:observation?'Open':'Ready',observation}],entries:observation?[observation]:[]}});
+    if(path.startsWith('/api/cash-custody/')){posted.push(req.postDataJSON());return route.fulfill({json:{}});}
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/cash-custody');
+  await page.getByRole('button',{name:'Opening count: Pool Money'}).click();
+  await page.getByLabel('Actual cash (PHP)').fill('123.45');
+  await page.getByLabel('Opening note').fill('Yesterday only');
+  // An unchanged recovery is not destructive.
+  let response=page.waitForResponse('**/api/cash-custody/today');
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await response;
+  await expect(page.getByLabel('Actual cash (PHP)')).toHaveValue('123.45');
+  await expect(page.getByLabel('Opening note')).toHaveValue('Yesterday only');
+  day='2026-12-30';await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('Cash count details changed. Start a fresh count or review.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Save count'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Opening count: Pool Money'}).click();
+  await expect(page.getByLabel('Actual cash (PHP)')).toHaveValue('');
+  await expect(page.getByLabel('Opening note')).toHaveValue('');
+  expect(posted).toHaveLength(0);
+  // A subsequently opened custody record is a different action.
+  observation={id:21,account:'pool_money',label:'Pool Money',business_date:day,opening:'10.00',opened_at:'2026-12-29T17:00:00Z',status:'Open'};
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByRole('button',{name:'Closing count: Pool Money'})).toBeVisible();
+  await page.getByRole('button',{name:'Closing count: Pool Money'}).click();
+  await page.getByLabel('Actual cash (PHP)').fill('56.78');
+  await page.getByLabel('Handover / discrepancy note').fill('First custody record only');
+  observation={...observation,id:22};await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('Cash count details changed. Start a fresh count or review.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Save count'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Closing count: Pool Money'}).click();
+  await expect(page.getByLabel('Actual cash (PHP)')).toHaveValue('');
+  expect(posted).toHaveLength(0);
+});
+
+test('owner count review retains both notes and rollover date, discards externally resolved draft',async({page})=>{
+  let status='Awaiting owner review',posted=[];
+  await page.setViewportSize({width:390,height:844});
+  await page.route('**/api/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(path==='/api/auth/me')return route.fulfill({json:{id:1,username:'fictional-owner',role:'owner',permissions:[]}});
+    if(path==='/api/auth/csrf')return route.fulfill({json:{csrf_token:'fixture'}});
+    if(path.endsWith('/cash-custody/today'))return route.fulfill({json:{mode:'owner',business_date:'2026-12-30',entries:[{id:25,account:'pool_money',label:'Pool Money',business_date:'2026-12-29',closing_business_date:'2026-12-30',opening:'10.00',opened_at:'2026-12-29T09:00:00Z',closing:'25.00',closed_at:'2026-12-29T17:00:00Z',opening_note:'Opening envelope counted',closing_note:'Handover discrepancy noted',actor:'fictional-reception',status}]}});
+    if(path.startsWith('/api/cash-custody/')){posted.push(req.postDataJSON());return route.fulfill({json:{}});}
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/cash-custody');
+  await expect(page.getByText('Opening note: Opening envelope counted',{exact:true})).toBeVisible();
+  await expect(page.getByText('Handover note: Handover discrepancy noted',{exact:true})).toBeVisible();
+  await expect(page.getByText('Closing business date: 2026-12-30')).toBeVisible();
+  await page.getByRole('button',{name:'Review: Pool Money'}).click();
+  await page.getByLabel('Decision').selectOption('held');await page.getByLabel('Review reason').fill('Independent review');
+  status='Verified';await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('Cash count details changed. Start a fresh count or review.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Save review'})).toHaveCount(0);
+  expect(posted).toHaveLength(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});
