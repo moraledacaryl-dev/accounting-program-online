@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { recordedWaste } from '../../lib/ownerIndicators';
 import { businessDateISO } from '../../lib/businessDate';
 import { useAppShell } from '../../components/app-shell/AppShellContext';
 
@@ -122,7 +123,11 @@ export default function ReportsPage() {
     notes: '',
   });
 
+  const reportRequest = useRef(0);
+  const [reportCurrent, setReportCurrent] = useState(false);
   async function load() {
+    const request = ++reportRequest.current;
+    setReportCurrent(false);
     const [reportData, statementData, agingData, settlementRows] = await Promise.all([
       fetchManagementReport({
         startDate: filters.start_date || '',
@@ -136,7 +141,9 @@ export default function ReportsPage() {
       fetchAgingReport(filters.as_of_date || ''),
       fetchSettlements({ limit: 200 }),
     ]);
+    if (request !== reportRequest.current) return;
     setReport(reportData || null);
+    setReportCurrent(true);
     setStatements(statementData || null);
     setAging(agingData || null);
     setSettlements(Array.isArray(settlementRows) ? settlementRows : []);
@@ -368,6 +375,7 @@ export default function ReportsPage() {
     return !savingSettlement && !!(Number(settlementForm.record_id || 0) > 0 && Number(settlementForm.amount || 0) > 0);
   }
 
+  const waste = recordedWaste(reportCurrent ? report : null, filters.start_date, filters.end_date);
   return (
     <div>
       <section className="section">
@@ -681,7 +689,7 @@ export default function ReportsPage() {
           <div className="row wrap">
             <span className="badge">Staff Meals {number(report?.fnb?.staff_meals?.count)}</span>
             <span className="badge">Staff Meal Cost {currency(report?.fnb?.staff_meals?.cost_total)}</span>
-            <span className="badge">Waste/Spillage Cost {currency(report?.fnb?.waste_movements?.cost_total)}</span>
+            <span className="badge">Recorded waste {waste.value} · {waste.note}</span>
           </div>
           <table className="table dense-table" style={{ marginTop: 10 }}>
             <thead><tr><th>Outlet</th><th>Sales</th></tr></thead>
