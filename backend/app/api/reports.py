@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+from math import isclose, isfinite
 from types import SimpleNamespace
 from decimal import Decimal
 from datetime import datetime
@@ -14,11 +15,13 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_any_permissions, require_permissions
 from app.core.business_clock import business_today
 from app.db.database import get_db
+from app.db.monetary_precision import decimal_money, MONEY_SCALE
 from app.models.entities import (
     AccountTransfer,
     AttendanceEntry,
     Asset,
     AssetDepreciationLog,
+    BatchAllocation,
     BIRBookEntry,
     Booking,
     ChannelPayout,
@@ -342,6 +345,40 @@ def _build_close_readiness(exceptions: dict) -> dict:
     }
 
 
+def _waste_costs(db: Session, rows):
+    # Both the average-cost and FIFO writers default missing prices to zero.
+    # A positive FIFO movement can still contain an unpriced batch.
+    allocations = {}
+    if rows:
+        for part in db.query(BatchAllocation).filter(
+            BatchAllocation.stock_movement_id.in_([row.id for row in rows])
+        ):
+            allocations.setdefault(part.stock_movement_id, []).append(part)
+
+    tolerance = Decimal(5).scaleb(-MONEY_SCALE - 1)
+
+    def priced(line):
+        return (all(value is not None and isfinite(value) and value > 0
+                    for value in (line.quantity, line.unit_cost, line.total_cost))
+                and abs(Decimal(str(line.quantity)) * decimal_money(line.unit_cost)
+                        - decimal_money(line.total_cost)) <= tolerance)
+
+    def complete(row):
+        if _norm(row.movement_type) != 'out':
+            return False
+        parts = allocations.get(row.id)
+        if not parts:
+            return priced(row)
+        # The movement unit cost is only the first FIFO price.
+        return (all(priced(part) for part in parts)
+                and isclose(sum(part.quantity for part in parts), row.quantity)
+                and sum(decimal_money(part.total_cost) for part in parts) == decimal_money(row.total_cost))
+
+    costed = sum(complete(row) for row in rows)
+    total = float(sum(decimal_money(row.total_cost) for row in rows)) if rows and costed == len(rows) else None
+    return {'count': len(rows), 'costed_count': costed, 'cost_total': total}
+
+
 def _build_management_report(db: Session, start_date: str | None = None, end_date: str | None = None):
     records_query = db.query(Record).filter(Record.workflow_status == 'approved')
     if start_date:
@@ -568,7 +605,7 @@ def _build_management_report(db: Session, start_date: str | None = None, end_dat
             movement_out_qty += qty
             movement_out_cost += cost
         reason = _norm(row.reason)
-        if 'waste' in reason or 'spoil' in reason:
+        if 'waste' in reason or 'spoil' in reason or 'spillage' in reason:
             waste_rows.append(row)
 
     pr_rows = db.query(PurchaseRequest).order_by(PurchaseRequest.id.desc()).all()
@@ -698,10 +735,7 @@ def _build_management_report(db: Session, start_date: str | None = None, end_dat
                 'count': len(staff_meal_rows),
                 'cost_total': round(sum(float(row.cogs_amount or 0) for row in staff_meal_rows), 4),
             },
-            'waste_movements': {
-                'count': len(waste_rows),
-                'cost_total': round(sum(float(row.total_cost or 0) for row in waste_rows), 4),
-            },
+            'waste_movements': _waste_costs(db, waste_rows),
         },
         'inventory': {
             'stock_on_hand_count': len(inventory_rows),
