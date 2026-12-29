@@ -9,12 +9,26 @@ import {countPHP} from '../../lib/cashDenominations.mjs';
 
 const time=v=>v?new Date(v).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'}):'—';
 const money=v=>'₱'+v;
+const unconfirmed='Review not confirmed. Check the current count before trying again.';
+function sameCount(a,b){
+ const fields=['id','account','business_date','closing_business_date','opened_at','closed_at','opening','closing','actor','staff_id','opening_note','closing_note'];
+ return fields.every(key=>a?.[key]===b?.[key])&&['opening_denominations','closing_denominations'].every(key=>
+   JSON.stringify(a?.[key])===JSON.stringify(b?.[key]));
+}
+function reviewConfirmed(data,{box,body,result},username){
+ const rows=data.entries.filter(r=>r.id===box.id);
+ const row=rows[0];
+ return data.mode==='owner'&&rows.length===1&&sameCount(box,row)&&sameCount(box,result)&&
+   row.status===(body.decision==='verified'?'Verified':'Needs review')&&row.reviewer===username&&
+   row.review_reason===body.reason.trim()&&Number.isFinite(Date.parse(row.reviewed_at))&&
+   ['status','reviewer','review_reason','reviewed_at'].every(key=>row[key]===result[key]);
+}
 // A draft is an observation for one account, operator and Manila business date.
 // Rechecking access must never silently carry its cash or note into a new day
 // or a different custody/review record.
 function selectionMatches(selection,data){
  if(!selection||!data||selection.businessDate!==data.business_date)return false;
- if(selection.kind==='review')return data.mode==='owner'&&data.entries.some(r=>r.id===selection.box.id&&r.status==='Awaiting owner review');
+ if(selection.kind==='review')return data.mode==='owner'&&data.entries.filter(r=>r.id===selection.box.id).length===1&&data.entries.some(r=>sameCount(r,selection.box)&&r.status==='Awaiting owner review');
  if(data.mode!=='staff')return false;
  const box=data.boxes.find(b=>b.key===selection.box.key);
  return selection.kind==='open'?box?.state==='Ready':box?.state==='Open'&&box.observation?.id===selection.box.observation?.id;
@@ -28,7 +42,7 @@ function Work({user}){
  const byPieces=countMode==='pieces'&&chosen?.kind!=='review';
  const sequence=useRef(0),working=useRef(false),safe=useRef(false),locked=useRef(false),token=useRef(null);
  const api=useCallback((path,init={})=>request('/cash-custody'+path,{...init,headers:{...(init.headers||{}),'X-Cash-Custody-Operator':String(user.id)}}),[user.id]);
- const reload=useCallback(async(eventOrMessage)=>{
+ const reload=useCallback(async(eventOrMessage,review)=>{
    const savedMessage=typeof eventOrMessage==='string'?eventOrMessage:null;
    if(locked.current)return;
    const seq=++sequence.current;safe.current=false;setData(null);setError('');setStatus('Checking access');
@@ -37,9 +51,12 @@ function Work({user}){
     if(current?.id!==user.id||current.must_change_password){setChosen(null);setStatus('Account changed. Reopen cash counts.');return;}
     const result=await api('/today');if(seq!==sequence.current)return;
     if(!['staff','owner'].includes(result?.mode))throw new Error();
-    setData(result);setStatus(savedMessage||'Ready');safe.current=true;
-   }catch{if(seq===sequence.current)setStatus(savedMessage?savedMessage+' Cash counts are unavailable. Check access before continuing.':'Cash counts are unavailable for this account.');}
- },[api,user.id]);
+    if(review&&!reviewConfirmed(result,review,user.username)){
+      setStatus(unconfirmed);return;
+    }
+    setData(result);setStatus(review?'Review saved. No ledger change.':savedMessage||'Ready');safe.current=true;
+   }catch{if(seq===sequence.current)setStatus(review?unconfirmed:savedMessage?savedMessage+' Cash counts are unavailable. Check access before continuing.':'Cash counts are unavailable for this account.');}
+ },[api,user.id,user.username]);
  useEffect(()=>{
    void reload();const restore=e=>{if(e.persisted)void reload();};
    document.addEventListener('visibilitychange',reload);window.addEventListener('focus',reload);window.addEventListener('pageshow',restore);
@@ -59,10 +76,22 @@ function Work({user}){
      const {kind,box,businessDate}=currentChoice;let path,body;
      if(kind==='open'){path='/open';body={account:box.key,business_date:businessDate,amount,note,request_key:token.current};}
      else if(kind==='close'){path='/'+box.observation.id+'/close';body={business_date:businessDate,amount,note};}
-     else{path='/'+box.id+'/review';body={decision,opening:decision==='verified'?opening:null,closing:decision==='verified'?closing:null,reason:note};}
+     else{
+       const {account,business_date,closing_business_date,closed_at}=box;
+       path='/'+box.id+'/review';
+       body={decision,opening:decision==='verified'?opening:null,closing:decision==='verified'?closing:null,reason:note,
+         snapshot:{account,business_date,closing_business_date,closed_at,review_date:businessDate}};
+     }
      if(byPieces){body.amount=pieceResult.total;body.denomination_counts=pieceResult.counts;}
-     await api(path,{method:'POST',body:JSON.stringify(body)});setChosen(null);await reload(kind==='review'?'Review saved. No ledger change.':'Count saved. No money moved.');
-   }catch(e){setError(e.message||'Could not save. Check before retrying.');if(e.message?.startsWith('Account changed.')){safe.current=false;setData(null);setChosen(null);setStatus('Account changed. Reopen cash counts.');}}
+     const result=await api(path,{method:'POST',body:JSON.stringify(body)});
+     setChosen(null);
+     if(kind==='review')await reload(null,{box,body,result});
+     else await reload('Count saved. No money moved.');
+   }catch(e){
+     if(currentChoice.kind==='review'&&e.status!==422&&!e.message?.startsWith('Account changed.')){
+       ++sequence.current;safe.current=false;setData(null);setChosen(null);setStatus(unconfirmed);return;
+     }
+     setError(e.message||'Could not save. Check before retrying.');if(e.message?.startsWith('Account changed.')){safe.current=false;setData(null);setChosen(null);setStatus('Account changed. Reopen cash counts.');}}
    finally{working.current=false;setBusy(false);}
  }
  const ownOpen=data?.mode==='staff'&&data.boxes.some(b=>b.state==='Open');
@@ -106,6 +135,7 @@ function Work({user}){
    {ownOpen&&<p>Finish closing counts to sign out.</p>}
   </section>}
   {data?.mode==='owner'&&<section className={styles.card}><h2>Independent count review</h2><p>Compare physical evidence and the existing cash reconciliation. A reviewed count does not post or close the ledger.</p><a href="/cashflow/reconciliation">Open cash reconciliation</a>
+   {data.has_more&&<p role="alert">Only 300 counts are shown. Older reviews may be missing.</p>}
    {data.entries.length===0&&<p>No count records.</p>}
    {data.entries.map(r=>{
     const selected=currentChoice?.kind==='review'&&currentChoice.box.id===r.id;

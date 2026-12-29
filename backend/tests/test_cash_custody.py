@@ -131,3 +131,43 @@ def test_invalid_denomination_counts(ctx,counts):
     db,client,_,_=ctx
     assert client.post(P+'/open',headers=h(11),json=opening(denomination_counts=counts)).status_code==422
     assert db.query(CashCustodyObservation).count()==0
+
+
+@pytest.mark.parametrize('decision', ['held', 'verified'])
+def test_overnight_review_visible_on_review_day_and_hold_survives_rollover(ctx,monkeypatch,decision):
+    from app.services import cash_custody as custody
+    db,client,state,_=ctx
+    def at(utc):
+        instant=datetime.fromisoformat(utc+'+00:00')
+        monkeypatch.setattr(custody,'now',lambda:instant)
+        monkeypatch.setattr(custody,'business_today',lambda value=None:business_today(value or instant))
+
+    at('2026-12-27T15:50:00')
+    row=client.post(P+'/open',headers=h(11),json=opening(business_date='2026-12-27')).json()
+    at('2026-12-27T16:10:00')
+    closed=client.post(P+f"/{row['id']}/close",headers=h(11),json=closing(business_date='2026-12-28')).json()
+    assert closed['closing_business_date']=='2026-12-28'
+    at('2026-12-28T16:05:00')
+    state['id']=1
+    def entries():
+        return client.get(P+'/today',headers=h(state['id'])).json()['entries']
+    assert entries()[0]['status']=='Awaiting owner review'
+    path=P+f"/{row['id']}/review"
+    proof={'decision':decision,'reason':'Fictional check','opening':'100','closing':'250'}
+    snapshot={k:closed[k] for k in ('account','business_date','closing_business_date','closed_at')}
+    snapshot['review_date']='2026-12-29'
+    for key,value in [('account','vault'),('business_date','2026-12-26'),('closing_business_date','2026-12-27'),
+                      ('closed_at','2026-12-27T16:12:00+00:00'),('review_date','2026-12-28')]:
+        stale={**proof,'snapshot':{**snapshot,key:value}}
+        assert client.post(path,headers=h(1),json=stale).status_code==409
+        assert entries()[0]['reviewed_at'] is None
+    proof['snapshot']=snapshot
+    result=client.post(path,headers=h(1),json=proof)
+    assert result.status_code==200,result.text
+    assert entries()==[result.json()]
+    assert client.post(path,headers=h(1),json=proof).status_code==409
+    at('2026-12-29T16:00:00')
+    assert entries()==([result.json()] if decision=='held' else [])
+    state['id']=11
+    assert entries()==[]
+    assert db.execute(select(CashReconciliation)).scalars().all()==[]

@@ -1,13 +1,13 @@
 """Scoped, immutable physical counts. No cash movement or reconciliation posting."""
 import json,os,re
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 from decimal import Decimal
 from uuid import UUID
 from pydantic import BaseModel,ConfigDict,Field,field_validator,model_validator
 from sqlalchemy import select,or_
 from sqlalchemy.exc import IntegrityError
 from app.models.cash_custody import CashCustodyObservation as Observation
-from app.core.business_clock import business_today
+from app.core.business_clock import BUSINESS_TIMEZONE,business_today
 from app.schemas.cashflow import PHP_DENOMINATIONS, PieceCount
 from app.services import daily_cash_lane as shared
 
@@ -65,8 +65,17 @@ class Actual(BaseModel):
 class Opening(Actual):
     account:str
     request_key:UUID
+class ReviewSnapshot(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    account:str
+    business_date:str
+    closing_business_date:str
+    closed_at:str
+    review_date:str
+
 class Review(BaseModel):
     model_config=ConfigDict(extra='forbid')
+    snapshot:ReviewSnapshot|None=None
     decision:str
     opening:Decimal|None=Field(default=None,ge=0,le=Decimal('9999999.99'),decimal_places=2)
     closing:Decimal|None=Field(default=None,ge=0,le=Decimal('9999999.99'),decimal_places=2)
@@ -99,8 +108,19 @@ def today(db,config,user):
     day=business_today()
     if user.role=='owner':
         shared.reviewer(config,user)
-        rows=db.execute(select(Observation).where(or_(Observation.review_decision.is_(None),Observation.business_date==day,Observation.closing_business_date==day)).order_by(Observation.id.desc()).limit(300)).scalars().all()
-        return {'mode':'owner','business_date':day,'entries':[project(r,True) for r in rows]}
+        # Reviews are stamped in UTC. Use Manila midnight boundaries even when
+        # the opening and the closing both belong to earlier business days.
+        midnight=datetime.fromisoformat(day).replace(tzinfo=BUSINESS_TIMEZONE)
+        start=stamp(midnight.astimezone(timezone.utc))
+        end=stamp((midnight+timedelta(days=1)).astimezone(timezone.utc))
+        reviewed_today=(Observation.reviewed_at>=start) & (Observation.reviewed_at<end)
+        pending=Observation.review_decision.is_(None)
+        rows=db.execute(select(Observation).where(or_(
+            pending,Observation.review_decision=='held',reviewed_today,
+            Observation.business_date==day,Observation.closing_business_date==day,
+        )).order_by(pending.desc(),Observation.reviewed_at.desc(),Observation.id.desc()).limit(301)).scalars().all()
+        return {'mode':'owner','business_date':day,'entries':[project(r,True) for r in rows[:300]],
+                'has_more':len(rows)>300}
     grant=shared.actor(db,config,user)
     boxes=[]
     for key in grant['accounts']:
@@ -154,8 +174,15 @@ def review(db,config,user,ident,payload):
     if row.actor_id==user.id or row.actor_username==user.username:shared.fail(403,'Independent owner review is required.')
     if not row.closed_at or row.review_decision:shared.fail(409,'Only unreviewed closed counts can be reviewed.')
     account=shared.account(db,config,row.account_key,lock=True);verify_snapshot(row,account,row.account_key)
+    captured=now()
+    # The closed observation is immutable. Its close timestamp identifies the
+    # version the owner saw. Legacy callers still have the original proof checks.
+    expected=payload.snapshot
+    if expected and (expected.account,expected.business_date,expected.closing_business_date,expected.closed_at,expected.review_date)!=(
+            row.account_key,row.business_date,row.closing_business_date,row.closed_at,business_today(captured)):
+        shared.fail(409,'Count details or review date changed. Refresh before reviewing.')
     note=payload.reason.strip()
     if payload.decision not in {'verified','held'} or not note or not note.isprintable():shared.fail(422,'Enter an independent review reason.')
     if payload.decision=='verified' and (payload.opening,payload.closing)!=(row.opening_amount,row.closing_amount):shared.fail(422,'Independently check both counts before verification.')
-    row.reviewer_id=user.id;row.reviewer_username=user.username;row.reviewed_at=stamp(now());row.review_decision=payload.decision;row.review_reason=note
+    row.reviewer_id=user.id;row.reviewer_username=user.username;row.reviewed_at=stamp(captured);row.review_decision=payload.decision;row.review_reason=note
     result=project(row,True);db.commit();return result
