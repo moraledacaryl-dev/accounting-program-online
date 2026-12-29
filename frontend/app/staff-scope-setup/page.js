@@ -45,7 +45,16 @@ function Setup({user}){
    <label className={styles.full}>Review reason<input required maxLength={400} value={reason} onChange={e=>setReason(e.target.value)}/></label>
    <label className={styles.full}><span><input type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> I verified these are the same named employee and approved duties.</span></label>
   </fieldset><button className="primary" disabled={busy||!verified||!local||!canonical||!profile||!reason||!(manual||custody||online)}>Save scope review</button></form>
-  <section className={styles.card}><h2>Reviewed scopes</h2>{data.drafts.length===0&&<p>No scope reviews yet.</p>}{data.drafts.map(r=><article className={styles.entry} key={r.id}><strong>{r.username} · {r.state}</strong><span>{r.employee_code} · {r.profile}</span>{r.blockers.map((v,i)=><span key={i}>{v}</span>)}</article>)}</section>
+  <section className={styles.card}><h2>Reviewed scopes</h2>
+   {data.drafts.length===0?<p>No scope reviews yet.</p>:<p>Checked against Accounting’s last Staff import. Live Staff status and sign-in remain unverified.</p>}
+   {data.drafts.map(r=><article className={styles.entry} key={r.id}>
+    <strong>{r.username} · {r.state}</strong>
+    <span>{r.employee_code} · {r.profile} · Staff ID {r.canonical_staff_id}</span>
+    <span>Identity · {r.current_identity||'Unknown'}</span>
+    {r.online_receipts&&<span>Online receipts · {r.online_link||'Unknown'}</span>}
+    <details><summary>At the time of review</summary>{r.blockers.map((v,i)=><p key={i}>{v}</p>)}</details>
+   </article>)}
+  </section>
  </>}
  </section>
 }
