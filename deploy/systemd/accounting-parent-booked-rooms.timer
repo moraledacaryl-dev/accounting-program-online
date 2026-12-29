@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically refresh today's booked physical room evidence
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Unit=accounting-parent-booked-rooms.service
+
+[Install]
+WantedBy=timers.target

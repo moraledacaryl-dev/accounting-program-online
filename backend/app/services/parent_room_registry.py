@@ -153,7 +153,11 @@ def read_parent_registry(db, prop, *, now=None, service_key=None):
             "observed_at": now.isoformat(), "catalog_verified_at": verified_at.isoformat(),
             "physical_room_count": len(active), "room_names": names,
         }
-        if os.getenv("ACCOUNTING_PARENT_BOOKED_ROOM_SUBSET_ENABLED") == "true":
+        from app.services import parent_booked_room_proof as booked_proof
+        if booked_proof.enabled():
+            result["booked_rooms"] = booked_proof.read_cached(db, prop, now, verified, evidence,
+                {room.id: _label(room.name) for room in active}, complete=complete and names is not None)
+        elif os.getenv("ACCOUNTING_PARENT_BOOKED_ROOM_SUBSET_ENABLED") == "true":
             result["booked_rooms"] = _booked_subset(db, prop, now, verified, evidence, config,
                                                      {room.id: _label(room.name) for room in active})
         return result
