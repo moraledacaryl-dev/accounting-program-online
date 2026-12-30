@@ -13,6 +13,7 @@ from app.db.database import get_db
 from app.models.entities import User
 from app.schemas.integration_review import IntegrationReviewCreate
 from app.services.integration_review_service import create_review_item
+from app.services import pos_manual_room_posting_assertion
 
 router = APIRouter()
 
@@ -141,6 +142,8 @@ def room_charge(
     db: Session = Depends(get_db),
     _user: User = Depends(require_pos_integration_user),
 ):
+    if payload.get('event_type') == pos_manual_room_posting_assertion.EVENT:
+        return pos_manual_room_posting_assertion.ingest(db, payload)
     try:
         gross = float(payload.get('gross_amount') or 0)
     except (TypeError, ValueError, OverflowError):
