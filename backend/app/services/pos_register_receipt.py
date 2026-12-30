@@ -1,10 +1,13 @@
 """POS shift references. A review decision is never a cash posting or proof of who counted."""
+import hashlib
 import json
+import os
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 
 from app.core.settings import settings
-from app.models.entities import AuditEvent, FinancialAccount
+from app.models.entities import AuditEvent, ExternalEmployeeReference, FinancialAccount
 from app.services.auth_service import is_integration_username
 
 KIND = 'register_reconciliation'
@@ -20,6 +23,48 @@ def _money(value):
         return amount
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(INVALID) from None
+
+
+UUID_PREFIX = 'pos:register_close_uuid:'
+V2_FIELDS = {'financial_account_id', 'reconciliation_date', 'shift_name', 'actual_counted', 'status',
+             'counted_by', 'notes', 'lines', 'currency', 'close_identity'}
+
+
+def strict_key(payload):
+    identity = payload.get('close_identity')
+    if (os.getenv('ACCOUNTING_POS_REGISTER_CLOSE_V2_ENABLED') != 'true'
+            or set(payload) != V2_FIELDS or payload['currency'] != 'PHP'
+            or not isinstance(identity, dict) or set(identity) != {'version', 'event_uuid', 'closer_staff_id'}
+            or type(identity['version']) is not int or identity['version'] != 2
+            or type(identity['closer_staff_id']) is not int or identity['closer_staff_id'] <= 0
+            or not isinstance(identity['event_uuid'], str)):
+        raise ValueError(INVALID)
+    try:
+        event = UUID(identity['event_uuid'])
+    except ValueError:
+        raise ValueError(INVALID) from None
+    if str(event) != identity['event_uuid'] or event.version != 4:
+        raise ValueError(INVALID)
+    return UUID_PREFIX + str(event)
+
+
+def _binding(db, payload):
+    # Bind the original import and exact wire to the intake audit without copying
+    # personal fields into general audit results. Never rebind a retry.
+    refs = db.query(ExternalEmployeeReference).filter_by(
+        external_source='hidden_oasis_staff_payroll',
+        source_staff_id=str(payload['close_identity']['closer_staff_id'])).limit(2).all()
+    if len(refs) != 1 or not refs[0].active or not refs[0].employee_code.strip():
+        raise ValueError('Review the active Staff import for the POS closer.')
+    data = json.dumps([refs[0].id, refs[0].employee_code, payload], sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def require_independent_staff(closer_id, reviewer_id):
+    if type(reviewer_id) is not int or reviewer_id <= 0:
+        raise ValueError('Independent reviewer Staff link unavailable. Leave this close pending.')
+    if type(closer_id) is not int or closer_id <= 0 or closer_id == reviewer_id:
+        raise ValueError('An independent Staff reviewer is required.')
 
 
 def document(payload):
@@ -58,11 +103,25 @@ def intake(db, proposal, sender):
             or proposal.source_entity_type != KIND or proposal.financial_effect != 'reference_only'):
         raise ValueError('Register closes require authenticated POS review intake.')
     proof = document(proposal.payload)
-    if (proposal.source_event_id != proof['event'] or proposal.idempotency_key != proof['event']
+    key = proof['event']
+    if 'close_identity' in proposal.payload:
+        key = strict_key(proposal.payload)
+        proof['binding'] = _binding(db, proposal.payload)
+    if (proposal.source_event_id != proof['event'] or proposal.idempotency_key != key
             or proposal.source_revision != 1 or proposal.proposed_account_id != proof['account']
             or proposal.currency != 'PHP' or _money(proposal.amount) * 100 != proof['cents']):
         raise ValueError(INVALID)
     return {**proof, 'currency': _drawer(db, proof['account'])}
+
+
+def guard_review(row):
+    # No approved link from an authenticated Accounting reviewer to Staff yet.
+    # Hold every decision, even after a flag rollback. Never use a request field,
+    # local account ID, role or display label as the independent Staff identity.
+    payload = json.loads(row.payload_json)
+    if 'close_identity' in payload or (row.idempotency_key or '').startswith(UUID_PREFIX):
+        identity = payload.get('close_identity')
+        require_independent_staff(identity.get('closer_staff_id') if isinstance(identity, dict) else None, None)
 
 
 def decision(db, row, request, reviewer, username):
@@ -89,6 +148,9 @@ def decision(db, row, request, reviewer, username):
 def receipt(db, result):
     """Only server-recorded snapshots count. Do not resolve usernames against today's roles."""
     proof = document(result['payload'])
+    strict = 'close_identity' in result['payload']
+    if strict:
+        proof['binding'] = _binding(db, result['payload'])
     audits = db.query(AuditEvent).filter_by(entity_type='integration_review_item', entity_id=result['id'],
         source_app='pos', correlation_id=result['source_event_id']).filter(
             AuditEvent.action.in_(('intake_validated', 'accepted'))).all()
@@ -104,6 +166,11 @@ def receipt(db, result):
         if source != {**proof, 'currency': 'PHP'}:
             return evidence
         evidence.update(source_event_id=proof['event'], currency_at_intake=source['currency'])
+        if strict:
+            identity = result['payload']['close_identity']
+            evidence.update(version=2, pos_event_uuid=identity['event_uuid'],
+                            closer_staff_id=identity['closer_staff_id'], independent_review='unavailable')
+            return evidence
         if (result['status'] == 'accepted' and len(reviews) == 1 and result['reviewed_at']
                 and result['validation'].get('result') == 'reference_linked'
                 and result['validation'].get('target_type') == 'pos_register_reconciliation'
