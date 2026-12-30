@@ -166,7 +166,7 @@ def validate_review_payload(db: Session, payload: IntegrationReviewCreate | dict
     }
 
 
-def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
+def _serialize(row: IntegrationReviewItem, db: Session | None = None, *, close_sender=False) -> dict:
     result = {
         'id': row.id,
         'source_app': row.source_app,
@@ -195,6 +195,8 @@ def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
         'correlation_id': row.correlation_id,
         'created_at': row.created_at.isoformat() if row.created_at else None,
     }
+    if row.source_entity_type == register.KIND and not close_sender and isinstance(result['payload'], dict):
+        result['payload'].pop('close_identity', None)
     if db is not None and is_delivery_row(row):
         result['delivery_reconciliation'] = preview_delivery(db,row)
     return result
@@ -226,14 +228,14 @@ def _pos_evidence_replay(existing, payload):
         if payload.source_entity_type != 'cashflow_transaction':
             raise ValueError('POS order or void evidence changed. Review the original record.')
         raise ValueError('POS receipt or refund evidence changed. Review the original record.')
-    return _serialize(existing)
+    return _serialize(existing, close_sender=payload.source_entity_type == register.KIND)
 
 
 def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False, register_sender=None):
     close = None
     if ((payload.source_app.strip().lower() == 'pos' and payload.source_entity_type == register.KIND)
-            or payload.source_event_id.startswith(register.PREFIX)
-            or (payload.idempotency_key or '').startswith(register.PREFIX)):
+            or payload.source_event_id.startswith((register.PREFIX, register.UUID_PREFIX))
+            or (payload.idempotency_key or '').startswith((register.PREFIX, register.UUID_PREFIX))):
         close = register.intake(db, payload, register_sender)
     manual_prefix = 'pos:' + MANUAL_POSTING_KIND + ':'
     if (payload.source_entity_type == MANUAL_POSTING_KIND
@@ -302,6 +304,9 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
             winner = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if winner:
                 return _pos_evidence_replay(winner, payload)
+            if close and db.query(IntegrationReviewItem.id).filter_by(
+                    source_app='pos', source_event_id=payload.source_event_id, source_revision=1).first():
+                raise ValueError('Register shift already has different close evidence.') from None
         if private_delivery:
             existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if existing and same_delivery(existing,payload):
@@ -320,7 +325,7 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
     )
     db.commit()
     db.refresh(row)
-    return _serialize(row,db if private_delivery else None)
+    return _serialize(row,db if private_delivery else None, close_sender=close is not None)
 
 
 def _staff_payroll_approval_has_paid_partner(db: Session, row: IntegrationReviewItem) -> bool:
@@ -638,6 +643,8 @@ def _locked_item(db: Session, item_id: int):
     )
     if not row:
         raise ValueError('Review item not found.')
+    if row.source_entity_type == register.KIND or (row.idempotency_key or '').startswith(register.UUID_PREFIX):
+        register.guard_review(row)
     return row
 
 

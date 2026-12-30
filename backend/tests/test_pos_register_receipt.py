@@ -167,3 +167,82 @@ def test_no_proof_from_changed_links_or_ambiguous_actor(ctx):
                       source_app='pos', correlation_id=row.correlation_id))
     db.commit()
     assert send(client)['register_close_receipt']['owner_review_recorded'] is None
+
+
+V2 = ROUTE + '/v2'
+IDENTITY = dict(version=2, event_uuid='3084d25f-1742-482a-804c-bb811bc43015', closer_staff_id=701)
+STRICT = dict(WIRE, currency='PHP', close_identity=IDENTITY)
+
+
+def import_closer(db, code='FX1', staff_id='701'):
+    from app.models.entities import ExternalEmployeeReference
+    ref = ExternalEmployeeReference(external_source='hidden_oasis_staff_payroll', employee_code=code,
+                                    source_staff_id=staff_id, active=True)
+    db.add(ref)
+    db.commit()
+    return ref
+
+
+def test_strict_pending_only(ctx, monkeypatch):
+    from app.services.integration_review_service import _serialize
+    db, state, client = ctx
+    closer = import_closer(db)
+    assert client.post(V2, json=STRICT).status_code == 400
+    monkeypatch.setenv('ACCOUNTING_POS_REGISTER_CLOSE_V2_ENABLED', 'true')
+    assert client.post(ROUTE, json=STRICT).status_code == 400
+    assert client.post(V2, json=WIRE).status_code == 400
+    state['actor'] = 3
+    assert client.post(V2, json=STRICT).status_code == 403
+    state['actor'] = 1
+    original = client.post(V2, json=STRICT).json()
+    assert client.post(V2, json=STRICT).json() == original
+    proof = original['register_close_receipt']
+    assert proof['pos_event_uuid'] == IDENTITY['event_uuid'] and proof['closer_staff_id'] == 701
+    assert proof['independent_review'] == 'unavailable' and proof['reviewer_staff_id'] is None
+    assert proof['owner_review_recorded'] is None and proof['cash_posting'] == 'unverified'
+    assert 'close_identity' not in _serialize(db.query(IntegrationReviewItem).one())['payload']
+    import_closer(db, 'FX2', '702')
+    for altered in [WIRE, dict(STRICT, shift_name='another-shift'),
+                    dict(STRICT, close_identity=dict(IDENTITY, closer_staff_id=702)),
+                    dict(STRICT, close_identity=dict(IDENTITY, event_uuid='6084d25f-1742-482a-804c-bb811bc43015'))]:
+        assert client.post(ROUTE if altered is WIRE else V2, json=altered).status_code == 400
+    closer.employee_code = 'NEW'
+    db.commit()
+    assert client.post(V2, json=STRICT).status_code == 400
+    closer.employee_code = 'FX1'
+    db.commit()
+    state['actor'] = 2
+    accept = f"/api/integration-review/{original['id']}/accept"
+    response = client.post(accept, json={'transaction_date': DAY})
+    assert response.status_code == 400 and 'Staff link unavailable' in response.text
+    monkeypatch.delenv('ACCOUNTING_POS_REGISTER_CLOSE_V2_ENABLED')
+    for action in ('reject', 'retry'):
+        response = client.post(accept.replace('accept', action), json={'transaction_date': DAY, 'reason': 'fixture'})
+        assert response.status_code == 400 and 'Staff link unavailable' in response.text
+    assert db.query(IntegrationReviewItem).one().status == 'ready_for_review'
+    assert db.query(AuditEvent).filter_by(action='accepted').count() == 0
+    assert db.query(MoneyTransaction).count() == db.query(JournalEntry).count() == db.query(CashReconciliation).count() == 0
+
+
+def test_strict_reject_unproven_evidence(ctx, monkeypatch):
+    db, state, client = ctx
+    monkeypatch.setenv('ACCOUNTING_POS_REGISTER_CLOSE_V2_ENABLED', 'true')
+    assert client.post(V2, json=STRICT).status_code == 400
+    ref = import_closer(db)
+    for change in [dict(version=3), dict(version=2.0), dict(event_uuid=''), dict(closer_staff_id=None),
+                   dict(closer_staff_id=True), dict(closer_staff_id='701'), dict(reviewer_staff_id=702)]:
+        assert client.post(V2, json=dict(STRICT, close_identity=dict(IDENTITY, **change))).status_code == 400
+    ref.active = False
+    db.commit()
+    assert client.post(V2, json=STRICT).status_code == 400
+    import_closer(db, 'FX3')
+    assert client.post(V2, json=STRICT).status_code == 400
+    assert db.query(IntegrationReviewItem).count() == 0
+
+
+def test_independence_contract_only():
+    from app.services.pos_register_receipt import require_independent_staff
+    require_independent_staff(701, 702)
+    for staff in [701, None, True, '702', 0]:
+        with pytest.raises(ValueError):
+            require_independent_staff(701, staff)
