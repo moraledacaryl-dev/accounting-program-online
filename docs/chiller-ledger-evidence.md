@@ -1,0 +1,15 @@
+# Private Chiller ledger evidence (source-only)
+ 
+This is an internal read-only seam, not a public API, parent report, cash or bank statement reconciliation, or authorization to activate a source. No environment flags, keys, mappings, grants or posting operations were added.
+
+## Input boundary
+
+Only an authenticated internal caller that independently pins the approved POS category mapping revision/SHA and canonical cash-drawer and GCash destination account IDs **and codes** can invoke the verifier. It expects the exact POS #185 producer envelope `pos_chiller_settlement_candidates`, current Manila business day, and observation age at most two minutes. The producer's complete per-order category/tender/refund proof remains required. This function is not authentication or a transport protocol. No caller or endpoint has been added.
+
+The reference fixture in tests/fixtures/pos_chiller_settlement_candidates_185.json is the serialized output of the reviewed POS #185 `e8c6c542d103b793dccca8d6f49378e440f9195d` `project_candidates` plus actual `_push_cash_movement`, `_push_payment_collection` and `_push_payment_refund` body constructors, executed on deterministic fictional typed source snapshots with a fixed clock and isolated HTTP capture. POS #185's hosted suite separately tests the real checkout, inventory, protected refund and reader entry point. The Accounting test consumes these four captured bodies at the real `cashflow` endpoint and accepts in isolated SQLite through the real `accept_item` with fictional account/posting rules. It never writes production money.
+
+## Verification
+
+The exact source event must have one accepted Integration Review link, its original typed payload and proposed link, and one posted canonical MoneyTransaction. The real acceptance uses `pos:pos:cashflow_transaction:<external_id>` as ledger reference, not the raw payment reference; the original receipt reference remains in the retained intake payload. Cash movement UUID v2, original online order identity, refund-payment identity, actual transaction business date, account, amount in exact cents, method, direction, category and non-reversed status must agree. Online receipts also require their separately posted, balanced and unreversed POS journal. Legitimate refunds remain their own immutable event and subtract from their original receipt; never confuse an Accounting reversal with a refund. Ambiguous twins, missing acceptance/ledger link, mixed/legacy/stale input or duplicate source/accounting references fail the whole read. No-data returns unavailable, not verified zero. A fully refunded verified receipt can have zero net.
+
+The result intentionally describes only matched Chiller ledger receipts, not external bank credit, full accounting balance or overall day's sales. The reader does not approve, match by amount, or post. The parent consumer will still need separate authenticated, private source/role gates, verified account binding and coverage rules. Ice Cream is manual Accounting classification, not this POS-owned source.

@@ -170,3 +170,16 @@ def test_cash_reversal_offsets_original_across_reporting_periods(db):
     assert october['totals']['net_cash_flow'] == -300
     assert both['totals']['net_cash_flow'] == 0
     assert both['classification_counts']['operating'] == 2
+
+
+def test_omitted_report_dates_preserve_open_bounds_and_distinct_as_of_defaults(db, monkeypatch):
+    from app.api import reports
+
+    monkeypatch.setattr(reports, 'business_today', lambda: '2026-12-30')
+    for start, end in [(None, None), (None, '2026-10-31'), ('2026-10-01', None)]:
+        period = {'start_date': start, 'end_date': end}
+        assert reports.management_report(db=db, **period)['period'] == period
+        assert reports.financial_statements(db=db, **period)['period'] == {
+            **period, 'as_of_date': end or '2026-12-30',
+        }
+    assert reports.ar_ap_aging(db=db)['as_of_date'] == '2026-12-30'

@@ -80,3 +80,105 @@ def test_concurrent_insert_winner_must_match(db, monkeypatch, changed):
     assert misses == 0
     assert db.query(IntegrationReviewItem).count() == 1
     assert db.query(MoneyTransaction).count() == 0
+
+
+@pytest.mark.parametrize('voided', [False, True])
+def test_changed_pos_order_or_void_is_not_an_exact_retry(db, voided):
+    from app.api.integrations_pos_review import order, order_void
+
+    send = order_void if voided else order
+    body = dict(order_no='SALE-TEST', external_id='sale-uuid', order_uuid='sale-uuid')
+    if voided:
+        body['reason'] = 'Fictional correction'
+        changed = dict(body, reason='Different correction')
+    else:
+        line = dict(order_line_id=22, inventory_variant_id='variant-a', sku_code='SKU-A',
+                    quantity=2, unit_price=50, line_total=100)
+        body['lines'] = [line]
+        changed = dict(body, lines=[dict(line, order_line_id=23, sku_code='SKU-B')])
+    first = send(body, db, None)
+    with pytest.raises(HTTPException) as conflict:
+        send(changed, db, None)
+    assert conflict.value.status_code == 400
+    assert send(body, db, None)['id'] == first['id']
+    assert db.query(IntegrationReviewItem).one().financial_effect == 'reference_only'
+    assert db.query(MoneyTransaction).count() == 0
+
+
+@pytest.mark.parametrize('refund', [False, True])
+def test_equal_amount_does_not_prove_the_original_posting(db, refund):
+    from app.models.entities import FinancialAccount, JournalEntry, JournalLine
+    from app.services.integration_linkage_audit_service import accepted_linkage_audit
+
+    body = message(refund)
+    db.add(FinancialAccount(id=1, name='Fictional', code='TEST', account_type='ewallet'))
+    db.flush()
+    cashflow(body, db, None)
+    row = db.query(IntegrationReviewItem).one()
+    assert accepted_linkage_audit(db)['total_accepted'] == 0
+    tx = MoneyTransaction(financial_account_id=1, module='pos', direction=body['direction'],
+                          amount=body['amount'], status='posted', reference_no='pos:'+row.source_event_id,
+                          linked_record_type=row.source_entity_type, linked_record_id=body['linked_record_id'])
+    journal = JournalEntry(source_module='pos', status='posted', reference_no=f'POS-CASH-{row.id}')
+    db.add_all([tx, journal])
+    db.flush()
+    db.add_all([JournalLine(journal_entry_id=journal.id, account_code='A', account_name='A', debit=tx.amount),
+                JournalLine(journal_entry_id=journal.id, account_code='B', account_name='B', credit=tx.amount)])
+    row.status = 'accepted'
+    row.accepted_transaction_id, row.accepted_journal_entry_id = tx.id, journal.id
+    db.commit()
+    assert accepted_linkage_audit(db)['verified_record_links'] == 1
+    for obj, field, wrong, kind in [(tx, 'reference_no', 'OTHER', 'transaction'),
+                                    (tx, 'linked_record_id', 999, 'transaction'),
+                                    (journal, 'reference_no', 'POS-CASH-999', 'journal')]:
+        original = getattr(obj, field)
+        setattr(obj, field, wrong)
+        db.commit()
+        result = accepted_linkage_audit(db)
+        assert result['verified_record_links'] == 0 and result['needs_review'] == 1
+        assert result['findings'][0]['target_kind'] == kind
+        assert result['findings'][0]['review_id'] == row.id
+        setattr(obj, field, original)
+    journal.is_reversed = True
+    db.commit()
+    assert accepted_linkage_audit(db)['reversed_targets'] == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pos_collection_sender_contract_preserves_review_only_order_identity(db, legacy):
+    from app.models.entities import FinancialAccount
+
+    db.add(FinancialAccount(id=2, name="Fictional e-wallet", code="GC-SOURCE-TEST",
+                            account_type="ewallet", is_active=True, currency="PHP"))
+    db.commit()
+    # Exact fictional body asserted at the real pay_order -> outbox ->
+    # _push_payment_collection entry point in POS test_checkout_settlement_lock.
+    body = {
+        "transaction_date": "2026-04-19", "direction": "in", "financial_account_id": 2,
+        "module": "restaurant", "category": "POS Settlement", "subcategory": "gcash",
+        "level3_item": "Order POS-20260419-000001", "amount": 40.0,
+        "payment_method": "gcash", "reference_no": "GC-SOURCE-ORDER",
+        "counterparty_name": "Walk-in Guest", "notes": "POS gcash settlement for POS-20260419-000001",
+        "linked_record_type": "pos_order_payment", "linked_record_id": 1,
+        "bir_include": False, "status": "posted", "auto_post_accounting": False,
+        "allow_overdraw": True, "external_source": "dedicated_pos_cloud", "external_id": "GC-SOURCE-ORDER",
+    }
+    if legacy:
+        body["linked_record_id"] = None
+    first = cashflow(body, db, None)
+    assert first["source_event_id"] == first["idempotency_key"] == "pos:cashflow_transaction:GC-SOURCE-ORDER"
+    assert first["source_entity_id"] == ("GC-SOURCE-ORDER" if legacy else "1")
+    assert first["financial_effect"] == "cash_in" and first["status"] == "ready_for_review"
+    assert first["proposed_account_id"] == 2 and first["amount"] == 40
+    assert first["accepted_transaction_id"] is None
+    assert cashflow(dict(reversed(list(body.items()))), db, None)["id"] == first["id"]
+
+    # Do not silently upgrade an old source under its original receipt key,
+    # or let a new receipt be rebound to a different or absent order identity.
+    for value in ((1, 3) if legacy else (None, 3)):
+        with pytest.raises(HTTPException) as conflict:
+            cashflow({**body, "linked_record_id": value}, db, None)
+        assert conflict.value.status_code == 400
+    assert db.query(IntegrationReviewItem).count() == 1
+    assert cashflow(body, db, None)["payload"] == body
+    assert db.query(MoneyTransaction).count() == 0

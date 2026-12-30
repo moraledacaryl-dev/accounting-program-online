@@ -78,3 +78,34 @@ test('owner proof inputs start blank and independent review is explicit',async({
  await expect(page.getByText('No receipts awaiting review.')).toBeVisible();
  expect(writes).toEqual([{decision:'approve',receipt_no:'FICT-1',amount:'450',reason:'Compared fictional physical receipt',pool_adults:3,pool_children:0}]);
 });
+
+test('tablet keeps cash direction clear when switching accounts and reviewing receipts',async({page})=>{
+  await page.setViewportSize({width:820,height:1024});
+  const accounts=[
+    {key:'reception_drawer',label:'Reception Drawer',categories:[{key:'donations',label:'Donations',type:'Intake'}]},
+    {key:'vault',label:'Vault',categories:[{key:'utilities',label:'Utilities',type:'Expense'}]},
+  ];
+  const entries=accounts.map(({label,categories:[c]},id)=>({id:id+1,account_label:label,category_label:c.label,
+    type:c.type,receipt_no:'TEST-'+id,amount:'125.00',status:'pending_approval'}));
+  const writes=[];
+  await page.route('**/api/**',route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(req.method()!=='GET'){writes.push(path);return route.abort();}
+    if(path==='/api/auth/me')return route.fulfill({json:{id:11,username:'fictional',role:'staff',permissions:[]}});
+    if(path==='/api/daily-cash-entry/today')return route.fulfill({json:{mode:'staff',business_date:'2026-12-28',accounts,entries}});
+    return route.fulfill({status:404,json:{}});
+  });
+  await page.goto('/daily-cash-entry');
+  await page.getByLabel('Cash account').selectOption('vault');
+  await page.getByLabel('Category').selectOption('utilities');
+  await page.getByLabel('Cash paid (PHP)').fill('125');
+  await page.getByLabel('Cash account').selectOption('reception_drawer');
+  await expect(page.getByLabel('Category')).toHaveValue('');
+  await expect.soft(page.getByLabel('Cash amount (PHP)')).toHaveValue('125',{timeout:2000});
+  await page.getByLabel('Category').selectOption('donations');
+  await expect(page.getByLabel('Cash received (PHP)')).toHaveValue('125');
+  await expect.soft(page.getByRole('article').filter({hasText:'TEST-0'})).toContainText('Cash received',{timeout:2000});
+  await expect.soft(page.getByRole('article').filter({hasText:'TEST-1'})).toContainText('Cash paid',{timeout:2000});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  expect(writes).toEqual([]);
+});
