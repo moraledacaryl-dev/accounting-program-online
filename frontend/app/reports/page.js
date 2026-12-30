@@ -124,29 +124,51 @@ export default function ReportsPage() {
   });
 
   const reportRequest = useRef(0);
-  const [reportCurrent, setReportCurrent] = useState(false);
+  const [loadedFilters, setLoadedFilters] = useState(null);
+  const [reportState, setReportState] = useState('loading');
+  const datesChanged = loadedFilters && Object.keys(filters).some(key => filters[key] !== loadedFilters[key]);
+  const reportCurrent = reportState === 'ready' && !!loadedFilters && !datesChanged;
+  function editDate(key, value) {
+    setNotice(previous => previous === 'Reports refreshed.' ? '' : previous);
+    setFilters(previous => ({ ...previous, [key]: value }));
+  }
   async function load() {
     const request = ++reportRequest.current;
-    setReportCurrent(false);
-    const [reportData, statementData, agingData, settlementRows] = await Promise.all([
-      fetchManagementReport({
-        startDate: filters.start_date || '',
-        endDate: filters.end_date || '',
-      }),
-      fetchFinancialStatements({
-        startDate: filters.start_date || '',
-        endDate: filters.end_date || '',
-        asOfDate: filters.as_of_date || '',
-      }),
-      fetchAgingReport(filters.as_of_date || ''),
-      fetchSettlements({ limit: 200 }),
-    ]);
-    if (request !== reportRequest.current) return;
-    setReport(reportData || null);
-    setReportCurrent(true);
-    setStatements(statementData || null);
-    setAging(agingData || null);
-    setSettlements(Array.isArray(settlementRows) ? settlementRows : []);
+    setReportState('loading');
+    try {
+      const [reportData, statementData, agingData, settlementRows] = await Promise.all([
+        fetchManagementReport({
+          startDate: filters.start_date || '',
+          endDate: filters.end_date || '',
+        }),
+        fetchFinancialStatements({
+          startDate: filters.start_date || '',
+          endDate: filters.end_date || '',
+          asOfDate: filters.as_of_date || '',
+        }),
+        fetchAgingReport(filters.as_of_date || ''),
+        fetchSettlements({ limit: 200 }),
+      ]);
+      if (request !== reportRequest.current) return;
+      const wrongPeriod = [reportData?.period, statementData?.period].some(period => period && (
+        (period.start_date ?? '') !== filters.start_date || (period.end_date ?? '') !== filters.end_date
+      ));
+      if (!reportData?.period || wrongPeriod || (filters.as_of_date &&
+          [agingData?.as_of_date, statementData?.period?.as_of_date].some(date => date && date !== filters.as_of_date))) {
+        throw new Error('Report dates could not be confirmed. Refresh to try again.');
+      }
+      setLoadedFilters(filters);
+      setReportState('ready');
+      setReport(reportData);
+      setStatements(statementData || null);
+      setAging(agingData || null);
+      setSettlements(Array.isArray(settlementRows) ? settlementRows : []);
+      return true;
+    } catch (failure) {
+      if (request !== reportRequest.current) return false;
+      setReportState('failed');
+      throw failure;
+    }
   }
 
   useEffect(() => {
@@ -303,14 +325,14 @@ export default function ReportsPage() {
     setError('');
     setNotice('');
     try {
-      await load();
-      setNotice('Reports refreshed.');
+      if (await load()) setNotice('Reports refreshed.');
     } catch (e) {
       setError(e.message || 'Failed to refresh reports.');
     }
   }
 
   async function exportCsv() {
+    if (!reportCurrent) return;
     setError('');
     try {
       const csv = await fetchManagementCsv({
@@ -381,26 +403,32 @@ export default function ReportsPage() {
       <section className="section">
         <h1>Reports & Reconciliation</h1>
         <p className="muted">Financial statements, aging, and close readiness. All amounts are in PHP.</p>
-        {!!notice && <p className="success-text" role="status" aria-live="polite">{notice}</p>}
+        {!!notice && (notice !== 'Reports refreshed.' || reportCurrent) && <p className="success-text" role="status" aria-live="polite">{notice}</p>}
         {!!error && <p className="error-text" role="alert">{error}</p>}
         <div className="form-grid">
           <label>
             Period Start
-            <input type="date" value={filters.start_date} onChange={(e) => setFilters((f) => ({ ...f, start_date: e.target.value }))} />
+            <input type="date" value={filters.start_date} onChange={(e) => editDate('start_date', e.target.value)} />
           </label>
           <label>
             Period End
-            <input type="date" value={filters.end_date} onChange={(e) => setFilters((f) => ({ ...f, end_date: e.target.value }))} />
+            <input type="date" value={filters.end_date} onChange={(e) => editDate('end_date', e.target.value)} />
           </label>
           <label>
             Aging As Of
-            <input type="date" value={filters.as_of_date} onChange={(e) => setFilters((f) => ({ ...f, as_of_date: e.target.value }))} />
+            <input type="date" value={filters.as_of_date} onChange={(e) => editDate('as_of_date', e.target.value)} />
           </label>
         </div>
         <div className="row wrap report-actions" style={{ marginTop: 10 }}>
           <button onClick={reloadFromFilters}>Refresh</button>
-          <button className="secondary" onClick={exportCsv}>Export CSV</button>
+          <button className="secondary" onClick={exportCsv} disabled={!reportCurrent}>Export CSV</button>
         </div>
+        {loadedFilters && <p className="muted">
+          Showing report for {loadedFilters.start_date || 'all dates'} to {loadedFilters.end_date || 'latest'} · Aging as of {aging?.as_of_date || loadedFilters.as_of_date || 'today'}
+        </p>}
+        {reportState === 'loading' ? <p aria-live="polite">Loading reports…</p> :
+          reportState === 'failed' ? <p>{loadedFilters ? 'Previous figures only. Refresh to apply selected dates.' : 'Report unavailable. Try Refresh.'}</p> :
+          datesChanged ? <p aria-live="polite">Refresh to apply selected dates before exporting.</p> : null}
         <div className="tabs" role="group" aria-label="Report views">
           {[
             ['overview', 'Overview'],
@@ -413,7 +441,7 @@ export default function ReportsPage() {
         </div>
       </section>
 
-      <div hidden={activeView !== 'overview'}>
+      <div hidden={!loadedFilters || activeView !== 'overview'}>
       <section className="section">
         <h2>Close Readiness</h2>
         <div className="row wrap">
@@ -496,7 +524,7 @@ export default function ReportsPage() {
       </section>
       </div>
 
-      <div hidden={activeView !== 'statements'}>
+      <div hidden={!loadedFilters || activeView !== 'statements'}>
         <section className="section">
           <h2>Formal Financial Statements</h2>
           {!statements?.trial_balance?.lines?.length && <p className="setup-notice">No posted journal data is available as of this date. Zero totals do not establish that your accounting setup or opening balances are complete.</p>}
@@ -625,7 +653,7 @@ export default function ReportsPage() {
         </section>
       </div>
 
-      <div hidden={activeView !== 'operations'}>
+      <div hidden={!loadedFilters || activeView !== 'operations'}>
       <div className="grid">
         <section className="section">
           <h2>Rooms Snapshot</h2>
@@ -757,7 +785,7 @@ export default function ReportsPage() {
       </div>
       </div>
 
-      <div hidden={activeView !== 'payroll'}>
+      <div hidden={!loadedFilters || activeView !== 'payroll'}>
       <div className="grid">
         <section className="section">
           <h2>Payroll & Labor</h2>
@@ -804,7 +832,7 @@ export default function ReportsPage() {
       </div>
       </div>
 
-      <div hidden={activeView !== 'finance'}>
+      <div hidden={!loadedFilters || activeView !== 'finance'}>
       <div className="grid">
         <section className="section">
           <h2>AR Aging</h2>
