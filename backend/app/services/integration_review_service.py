@@ -14,6 +14,7 @@ from app.models.entities import FinancialAccount, IntegrationReviewItem, Journal
 from app.schemas.cashflow import MoneyTransactionCreate, ReceivableCreate
 from app.schemas.integration_review import IntegrationReviewCreate, IntegrationReviewDecision
 from app.services.audit_service import record_audit
+from app.services import pos_register_receipt as register
 from app.services.bir_service import ensure_date_unlocked
 from app.services.cashflow_service import FINANCIAL_ACCOUNT_TYPES, create_money_transaction, create_receivable
 from app.services.account_mapping_service import resolve_record_accounts
@@ -200,6 +201,13 @@ def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
 
 
 def _pos_evidence_replay(existing, payload):
+    if payload.source_entity_type == register.KIND:
+        if (existing.proposed_account_id != payload.proposed_account_id or existing.amount is None
+                or existing.accepted_transaction_id or existing.accepted_journal_entry_id
+                or existing.accepted_receivable_id or existing.accepted_payable_id
+                or Decimal(str(existing.amount)) != Decimal(str(payload.amount))
+                or _loads(existing.proposed_links_json) != payload.proposed_links):
+            raise ValueError('POS register close conflicts with the original receipt.')
     # Legacy POS collections use the paper/provider reference as their key.
     # Preserve those keys but never acknowledge different evidence as a retry.
     if (existing.source_app != 'pos' or existing.source_entity_type != payload.source_entity_type
@@ -209,6 +217,8 @@ def _pos_evidence_replay(existing, payload):
             or existing.financial_effect != payload.financial_effect
             or existing.currency != payload.currency
             or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
+        if payload.source_entity_type == register.KIND:
+            raise ValueError('POS register close evidence changed. Review the original count.')
         if payload.source_entity_type in {'room_charge', MANUAL_POSTING_KIND}:
             raise ValueError('POS room-charge evidence changed. Review the original record.')
         if payload.source_entity_type == 'cash_transfer':
@@ -219,7 +229,12 @@ def _pos_evidence_replay(existing, payload):
     return _serialize(existing)
 
 
-def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False):
+def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False, register_sender=None):
+    close = None
+    if ((payload.source_app.strip().lower() == 'pos' and payload.source_entity_type == register.KIND)
+            or payload.source_event_id.startswith(register.PREFIX)
+            or (payload.idempotency_key or '').startswith(register.PREFIX)):
+        close = register.intake(db, payload, register_sender)
     manual_prefix = 'pos:' + MANUAL_POSTING_KIND + ':'
     if (payload.source_entity_type == MANUAL_POSTING_KIND
             or payload.payload.get('event_type') == MANUAL_POSTING_EVENT
@@ -236,7 +251,7 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
     validation = validate_review_payload(db, payload)
     source_app = payload.source_app.strip().lower()
     pos_evidence = source_app == 'pos' and payload.source_entity_type in {
-        'cashflow_transaction', 'cash_transfer', 'order_finalized', 'order_voided', 'room_charge', MANUAL_POSTING_KIND,
+        'cashflow_transaction', 'cash_transfer', 'order_finalized', 'order_voided', 'room_charge', MANUAL_POSTING_KIND, register.KIND,
     }
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
@@ -298,7 +313,8 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
         entity_type='integration_review_item',
         entity_id=row.id,
         action='intake_validated' if validation['valid'] else 'intake_validation_failed',
-        after={'status': row.status, 'validation': validation},
+        user=register_sender if close else None,
+        after={'status': row.status, 'validation': validation, **({'register_close': close} if close else {})},
         source_app=source_app,
         correlation_id=payload.correlation_id,
     )
@@ -675,7 +691,7 @@ def _current_validation(db: Session, row: IntegrationReviewItem, *, selected_acc
     return validate_review_payload(db, payload)
 
 
-def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None):
+def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None, *, reviewer=None):
     row = _locked_item(db, item_id)
     if row.source_entity_type == MANUAL_POSTING_KIND:
         raise ValueError('Manual posting assertion remains unverified until authoritative provider evidence is reconciled.')
@@ -683,6 +699,10 @@ def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, 
         return _serialize(row,db if is_delivery_row(row) else None)
     if row.status != 'ready_for_review':
         raise ValueError('Only validated items ready for review can be accepted.')
+
+    close = None
+    if row.source_app == 'pos' and row.source_entity_type == register.KIND:
+        close = register.decision(db, row, decision, reviewer, username)
 
     if is_delivery_row(row):
         if row.financial_effect != 'reference_only' or row.amount != 0 or row.proposed_account_id:
@@ -1074,8 +1094,9 @@ def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, 
         entity_type='integration_review_item',
         entity_id=row.id,
         action='accepted',
-        user=_actor(username),
+        user=reviewer if close else _actor(username),
         after={
+            **({'register_close': {**close, 'reviewed_at': row.reviewed_at}} if close else {}),
             'status': row.status,
             'accepted_transaction_id': row.accepted_transaction_id,
             'accepted_journal_entry_id': row.accepted_journal_entry_id,
