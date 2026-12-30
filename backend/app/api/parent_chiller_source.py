@@ -1,12 +1,12 @@
 """Private POS -> Accounting -> Operations Chiller aggregate transport."""
 import hmac
+import http.client
 import json
 import os
 import re
 import time
 from hashlib import sha256
 
-import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
@@ -17,7 +17,9 @@ from app.db.database import get_db
 from app.services import chiller_ledger_evidence as evidence
 
 PROPERTY = '253718'
-POS_URL = 'http://127.0.0.1:8100/api/integrations/accounting/chiller-settlement-candidates'
+POS_HOST = '127.0.0.1'
+POS_PORT = 8100
+POS_PATH = '/api/integrations/accounting/chiller-settlement-candidates'
 POS_KEY = 'POS_CHILLER_MANIFEST_KEY'
 OPERATIONS_KEY = 'ACCOUNTING_PARENT_CHILLER_KEY'
 router = APIRouter()
@@ -81,18 +83,25 @@ def configuration():
 
 def _fetch_candidates(key):
     deadline = time.monotonic() + 2
-    with httpx.Client(timeout=2, follow_redirects=False, trust_env=False) as client:
-        with client.stream('GET', POS_URL, headers={'X-POS-Chiller-Manifest-Key': key}) as response:
-            response.raise_for_status()
-            if (response.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json'
-                    or 'no-store' not in response.headers.get('cache-control', '').lower()):
+    # A direct stdlib connection never uses environment proxies or follows redirects.
+    connection = http.client.HTTPConnection(POS_HOST, POS_PORT, timeout=2)
+    try:
+        connection.request('GET', POS_PATH, headers={'X-POS-Chiller-Manifest-Key': key,
+                                                     'Accept-Encoding': 'identity', 'Connection': 'close'})
+        with connection.getresponse() as response:
+            if (response.status != 200
+                    or response.getheader('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json'
+                    or 'no-store' not in response.getheader('Cache-Control', '').lower()
+                    or response.getheader('Content-Encoding', 'identity').lower() != 'identity'):
                 raise ValueError('Wrong source response')
             body = bytearray()
-            for chunk in response.iter_bytes(chunk_size=8192):
+            while chunk := response.read1(8192):
                 body.extend(chunk)
                 if len(body) > 2_097_152 or time.monotonic() > deadline:
                     raise ValueError('Source response exceeded limits')
             wrapper = json.loads(body, object_pairs_hook=_unique)
+    finally:
+        connection.close()
     if not isinstance(wrapper, dict) or wrapper.keys() != {'property_id', 'candidates'} or wrapper['property_id'] != PROPERTY:
         raise ValueError('Wrong source property')
     return wrapper['candidates']
@@ -131,6 +140,6 @@ def parent_chiller(request: Request, db: Session = Depends(get_db)):
             'observed_at': result['observed_at'], 'scope_revision': scope_revision,
             'tenders': result['tenders'],
         }, headers={'Cache-Control': 'private, no-store'})
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError,
+    except (http.client.HTTPException, OSError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError,
             UnicodeError, RecursionError, SQLAlchemyError):
         return unavailable(503)

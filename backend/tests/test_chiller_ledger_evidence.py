@@ -6,11 +6,11 @@ clock. POS #185's hosted tests separately exercise real checkout/refund.
 """
 import copy
 import json
+from io import BytesIO
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 
-import httpx
 import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
@@ -227,18 +227,24 @@ def chiller_request(*, key=OPERATIONS_KEY, peer='127.0.0.1', forwarded=False, qu
 
 
 def mock_pos(monkeypatch, body=None, *, status=200):
-    original = httpx.Client
-    def send(request):
-        assert request.url == httpx.URL(transport.POS_URL)
-        assert request.headers['x-pos-chiller-manifest-key'] == POS_KEY
-        assert 'x-parent-chiller-key' not in request.headers
-        return httpx.Response(status, json=body if body is not None else {
-            'property_id': '253718', 'candidates': FIX['envelope']},
-            headers={'cache-control': 'private, no-store'})
-    def client(**kwargs):
-        assert kwargs == {'timeout': 2, 'follow_redirects': False, 'trust_env': False}
-        return original(transport=httpx.MockTransport(send), **kwargs)
-    monkeypatch.setattr(transport.httpx, 'Client', client)
+    class Response(BytesIO):
+        def getheader(self, name, default=''):
+            return {'content-type': 'application/json', 'cache-control': 'private, no-store'}.get(name.lower(), default)
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ('127.0.0.1', 8100, 2)
+        def request(self, method, path, headers):
+            assert method == 'GET' and path == transport.POS_PATH
+            assert headers['X-POS-Chiller-Manifest-Key'] == POS_KEY
+            assert 'X-Parent-Chiller-Key' not in headers
+        def getresponse(self):
+            response = Response(json.dumps(body if body is not None else {
+                'property_id': '253718', 'candidates': FIX['envelope']}).encode())
+            response.status = status
+            return response
+        def close(self):
+            pass
+    monkeypatch.setattr(transport.http.client, 'HTTPConnection', Connection)
 
 
 def test_actual_accounting_reader_and_receiver_return_aggregate_only(data, monkeypatch):
