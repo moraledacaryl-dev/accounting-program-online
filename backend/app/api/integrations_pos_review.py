@@ -13,7 +13,7 @@ from app.db.database import get_db
 from app.models.entities import User
 from app.schemas.integration_review import IntegrationReviewCreate
 from app.services.integration_review_service import create_review_item
-from app.services import pos_manual_room_posting_assertion
+from app.services import pos_manual_room_posting_assertion, pos_register_receipt
 
 router = APIRouter()
 
@@ -60,6 +60,7 @@ def _create_review(
     amount: float = 0,
     account_id: int | None = None,
     links: dict[str, Any] | None = None,
+    register_sender=None,
 ):
     source_event_id = _event_id(kind, payload)
     source_id = payload.get('linked_record_id') or payload.get('source_id') or payload.get('external_id') or payload.get('order_no')
@@ -79,6 +80,9 @@ def _create_review(
         idempotency_key=source_event_id,
     )
     try:
+        if register_sender is not None:
+            result = create_review_item(db, review, register_sender=register_sender)
+            return {**result, 'register_close_receipt': pos_register_receipt.receipt(db, result)}
         return create_review_item(db, review)
     except ValueError as exc:
         db.rollback()
@@ -249,13 +253,18 @@ def reconciliation(
     db: Session = Depends(get_db),
     _user: User = Depends(require_pos_integration_user),
 ):
+    try:
+        proof = pos_register_receipt.document(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     target_id = f"{payload.get('reconciliation_date') or ''}:{payload.get('shift_name') or ''}"
     return _create_review(
         db,
         kind='register_reconciliation',
+        register_sender=_user,
         payload=payload,
         effect='reference_only',
-        amount=_amount(payload, 'actual_counted'),
+        amount=proof['cents'] / 100,
         account_id=payload.get('financial_account_id'),
         links={
             'target_type': 'pos_register_reconciliation',
