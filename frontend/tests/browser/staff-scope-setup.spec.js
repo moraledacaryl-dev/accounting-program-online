@@ -1,7 +1,7 @@
 const {test,expect}=require('@playwright/test');
 test('owner reviews exact named staff and explicitly selected boxes, no activation',async({page})=>{
  let actor=1,writes=[],drafts=[];
- const data={profiles:[{key:'reception',label:'Reception',account_keys:['reception_drawer','pool_money'],online_receipts_allowed:true}],
+ const data={reception_setup:{'Pool Money':'Review account identity','Browser':'Off','Receiving accounts':'Five labelled destinations missing'},profiles:[{key:'reception',label:'Reception',account_keys:['reception_drawer','pool_money'],online_receipts_allowed:true}],
  users:[{id:11,username:'fictional-reception',full_name:'Fictional Reception',password_change_required:true,zero_generic_roles:true,reviewed:false}],
  canonical:[{staff_id:'101',employee_code:'EMP-F1',name:'Fictional Reception',profiles:['reception'],reviewed:false}],
  accounts:{reception_drawer:{ready:true}},flags_enabled:{manual_cash:false,custody:false,online_receipts:false}};
@@ -12,9 +12,14 @@ test('owner reviews exact named staff and explicitly selected boxes, no activati
   if(!path.startsWith('/api/staff-scope-setup/'))return route.fulfill({status:404,json:{}});
   if(req.headers()['x-staff-scope-operator']!==String(actor))return route.fulfill({status:409,json:{}});
   if(path.endsWith('/readiness'))return route.fulfill({json:{...data,drafts}});
-  const p=req.postDataJSON();writes.push(p);drafts=[{id:1,username:'fictional-reception',employee_code:'EMP-F1',profile:'reception',canonical_staff_id:'101',online_receipts:true,current_identity:'Matches Accounting and imported Staff record',online_link:'Named link missing',state:'Review only — no access granted',blockers:['Staff first-login password change required.']}];return route.fulfill({json:drafts[0]});
+  const p=req.postDataJSON();writes.push(p);drafts=[{id:1,username:'fictional-reception',employee_code:'EMP-F1',profile:'reception',canonical_staff_id:'101',online_receipts:true,current_identity:'Matches Accounting and imported Staff record',online_link:'Named link missing',reception_checks:{Counts:'Check named count access'},state:'Review only — no access granted',blockers:['Staff first-login password change required.']}];return route.fulfill({json:drafts[0]});
  });
  await page.goto('/staff-scope-setup');await expect(page.getByRole('heading',{name:'Named staff readiness'})).toBeVisible();
+ await page.setViewportSize({width:820,height:1024});
+ await expect(page.getByText('Five labelled destinations missing')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await page.getByRole('link',{name:'Review an employee'}).click();
+ await expect(page).toHaveURL(/#named-review$/);
  await page.getByLabel('Accounting login').selectOption('11');
  await page.getByLabel('Canonical Staff').selectOption('101');
  await page.getByLabel('Department duties').selectOption('reception');
@@ -46,6 +51,7 @@ test('owner reviews exact named staff and explicitly selected boxes, no activati
  expect(writes).toEqual([{local_user_id:11,canonical_staff_id:'101',profile:'reception',account_keys:['reception_drawer'],manual_cash:false,custody:false,online_receipts:true,reason:'Matched fictional employee',identity_verified:true}]);
  await expect(page.getByText('Online receipts · Named link missing')).toBeVisible();
  await expect(page.getByText('Staff first-login password change required.')).toBeHidden();
+ await expect(page.getByText('Counts · Check named count access')).toBeVisible();
  await page.setViewportSize({width:390,height:844});
  await page.getByText('At the time of review').click();
  await expect(page.getByText('Staff first-login password change required.')).toBeVisible();
@@ -55,5 +61,6 @@ test('owner reviews exact named staff and explicitly selected boxes, no activati
  actor=2;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await expect(page.getByText('Account changed. Reopen staff scope review.')).toBeVisible();
  await expect(page.getByRole('button',{name:'Save scope review'})).toHaveCount(0);
+ await expect(page.getByText('Five labelled destinations missing')).toHaveCount(0);
  await expect(page.getByText('Online receipts · Named link missing')).toHaveCount(0);
 });

@@ -26,6 +26,18 @@ def allowed_user_ids(raw: str) -> set[int]:
     return ids if len(ids) == len(entries) else set()
 
 
+def browser_enabled():
+    return os.getenv("ACCOUNTING_RECEPTION_BROWSER_ENABLED") == "true"
+
+
+def browser_users():
+    return allowed_user_ids(os.getenv("ACCOUNTING_RECEPTION_BROWSER_USER_IDS", ""))
+
+
+def workflow_links_enabled():
+    return os.getenv("ACCOUNTING_RECEPTION_WORKFLOW_LINKS_ENABLED") == "true"
+
+
 def _workflow_links(db, user):
     """Only advertise already authorized workflows for this same Reception Staff ID."""
     try:
@@ -61,9 +73,9 @@ def reception_transactions_summary(response: Response,
                                    user: User = Depends(get_current_user),
                                    x_reception_operator: str | None = Header(None)):
     response.headers.update(NO_STORE)
-    if (os.getenv("ACCOUNTING_RECEPTION_BROWSER_ENABLED") != "true" or
+    if (not browser_enabled() or
             not user.is_active or user.must_change_password or is_integration_username(user.username) or
-            user.id not in allowed_user_ids(os.getenv("ACCOUNTING_RECEPTION_BROWSER_USER_IDS", ""))):
+            user.id not in browser_users()):
         fail(403, "Reception transaction access is not verified for this account")
     if x_reception_operator is not None and x_reception_operator != str(user.id):
         fail(409, "Account changed. Reopen Reception Transactions.")
@@ -72,6 +84,6 @@ def reception_transactions_summary(response: Response,
     # accepting the service key in a browser.
     _key, account_id, account_code = configured_scope("ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED")
     summary = read_drawer_summary(db, account_id, account_code)
-    if x_reception_operator and os.getenv("ACCOUNTING_RECEPTION_WORKFLOW_LINKS_ENABLED") == "true":
+    if x_reception_operator and workflow_links_enabled():
         summary["workflows"] = _workflow_links(db, user)
     return summary
