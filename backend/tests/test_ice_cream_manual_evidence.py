@@ -7,7 +7,9 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 
+from app.api import parent_ice_cream_source as transport
 from app.api.integrations_pos_review import cashflow
 from app.core.business_clock import business_today
 from app.db.database import Base
@@ -300,3 +302,115 @@ def test_stale_read_or_existing_transaction_fails_closed(ctx, monkeypatch):
         db.scalars(select(MoneyTransaction)).all()
         assert evidence.read_approved_receipts(db, day=day,
             expected_scope_sha256=evidence.configuration_revision(scope)) is None
+
+
+PRIVATE_KEY = 'Fict-IceCream-7S4vH1pC8xT2aL5nR9zK3uB'
+
+
+def bind_transport(ctx, monkeypatch):
+    monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_SOURCE_ENABLED', 'true')
+    monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_PROPERTY_ID', '253718')
+    monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_SCOPE_SHA256', evidence.configuration_revision(ctx[1]))
+    monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_KEY', PRIVATE_KEY)
+
+
+def ice_request(*, key=PRIVATE_KEY, peer='127.0.0.1', forwarded=False, query=b'', duplicate=False):
+    headers = [(b'x-parent-ice-cream-key', key.encode())] if key else []
+    if duplicate:
+        headers *= 2
+    if forwarded:
+        headers.append((b'x-real-ip', b'127.0.0.1'))
+    return Request({'type': 'http', 'method': 'GET', 'scheme': 'http',
+                    'path': '/api/integrations/reception/parent-ice-cream-receipts',
+                    'query_string': query, 'headers': headers, 'client': (peer, 1234),
+                    'server': ('127.0.0.1', 8000)})
+
+
+def aggregate_read(ctx, request=None):
+    statements = []
+    def capture(connection, cursor, statement, *args):
+        statements.append(statement)
+    event.listen(ctx[0], 'before_cursor_execute', capture)
+    try:
+        with Session(ctx[0]) as db:
+            response = transport.parent_ice_cream(request or ice_request(), db)
+    finally:
+        event.remove(ctx[0], 'before_cursor_execute', capture)
+    assert all(sql.lstrip().upper().startswith('SELECT') for sql in statements)
+    assert response.headers['cache-control'] == 'private, no-store'
+    return response.status_code, json.loads(response.body)
+
+
+def test_actual_reviewed_manual_receipt_private_source(ctx, monkeypatch):
+    bind_transport(ctx, monkeypatch)
+    assert aggregate_read(ctx)[0] == 503  # no-data is not a zero
+    submit(ctx, review=None)
+    assert aggregate_read(ctx)[0] == 503
+    submit(ctx)
+    submit(ctx, ref='FICT-ICE-2', amount='24.50')
+    submit(ctx, ref='FICT-CAFE-OTHER', amount='500.00', category='donations')
+    code, data = aggregate_read(ctx)
+    exact = read(ctx)
+    assert code == 200
+    assert {k: v for k, v in data.items() if k != 'observed_at'} == {
+        **{k: v for k, v in exact.items() if k != 'observed_at'},
+        'property_id': '253718', 'currency': 'PHP',
+    }
+    assert data['receipt_count'] == 2 and data['recorded_cash_centavos'] == 7450
+    assert data['complete'] is False and data['source'] == 'daily_cash_staff'
+    assert 'FICT-' not in json.dumps(data) and 'fictional-' not in json.dumps(data)
+    prior = data['receipt_set_sha256']
+    monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_RECEIPT_SET_SHA256', prior)
+    assert aggregate_read(ctx)[1]['receipt_set_sha256'] == prior
+    submit(ctx, ref='FICT-ICE-3', amount='10.00')
+    assert aggregate_read(ctx)[0] == 503  # pinned snapshot must not change
+    monkeypatch.delenv('ACCOUNTING_PARENT_ICE_CREAM_RECEIPT_SET_SHA256')
+    next_code, updated = aggregate_read(ctx)
+    assert next_code == 200 and updated['receipt_set_sha256'] != prior
+    assert (updated['receipt_count'], updated['recorded_cash_centavos']) == (3, 8450)
+
+
+def test_private_ice_cream_source_denies_public_forwarded_wrong_duplicate_and_aliased_keys(ctx, monkeypatch):
+    bind_transport(ctx, monkeypatch)
+    for req, expected in [(ice_request(peer='192.0.2.1'), 404), (ice_request(forwarded=True), 404),
+                          (ice_request(query=b'date=2026-01-01'), 404),
+                          (ice_request(key='wrong'), 401), (ice_request(key=None), 401),
+                          (ice_request(duplicate=True), 401)]:
+        assert aggregate_read(ctx, req)[0] == expected
+    monkeypatch.setenv('ACCOUNTING_PARENT_CHILLER_KEY', PRIVATE_KEY)
+    assert aggregate_read(ctx)[0] == 503
+    monkeypatch.delenv('ACCOUNTING_PARENT_CHILLER_KEY')
+    monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_SOURCE_ENABLED', 'false')
+    assert aggregate_read(ctx)[0] == 404
+
+
+@pytest.mark.parametrize('case', ['wrong_property', 'wrong_scope', 'wrong_set', 'invalid_set', 'stale', 'future',
+                                  'complete_claim', 'unexpected_detail', 'wrong_source', 'zero', 'wrong_day'])
+def test_invalid_ice_cream_aggregate_holds_entire_source(ctx, monkeypatch, case):
+    bind_transport(ctx, monkeypatch)
+    submit(ctx)
+    exact = read(ctx)
+    if case == 'wrong_property':
+        monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_PROPERTY_ID', 'other')
+    elif case == 'wrong_scope':
+        monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_SCOPE_SHA256', 'a' * 64)
+    elif case in ('wrong_set', 'invalid_set'):
+        monkeypatch.setenv('ACCOUNTING_PARENT_ICE_CREAM_RECEIPT_SET_SHA256', 'b' * 64 if case == 'wrong_set' else 'x')
+    else:
+        if case == 'stale':
+            exact['observed_at'] = (evidence._moment() - timedelta(minutes=3)).isoformat()
+        elif case == 'future':
+            exact['observed_at'] = (evidence._moment() + timedelta(minutes=1)).isoformat()
+        elif case == 'complete_claim':
+            exact['complete'] = True
+        elif case == 'unexpected_detail':
+            exact['receipt_no'] = 'FICT-PRIVATE'
+        elif case == 'wrong_source':
+            exact['source'] = 'pos'
+        elif case == 'zero':
+            exact['recorded_cash_centavos'] = 0
+        elif case == 'wrong_day':
+            exact['business_date'] = (ctx[2] - timedelta(days=1)).isoformat()
+        monkeypatch.setattr(evidence, 'read_approved_receipts', lambda *a, **k: exact)
+    code, body = aggregate_read(ctx)
+    assert code == 503 and set(body) == {'detail'}
