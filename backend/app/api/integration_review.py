@@ -22,6 +22,7 @@ from app.services.inventory_integration_adapter import normalize_inventory_revie
 from app.services.expected_delivery_reference import is_delivery_payload, is_delivery_row, event_type, loads, COD_PAYMENT, COD_RECEIVED, STAFF_PURCHASE
 from app.api import deps
 from app.services.inventory_journal_proof import inventory_journal_proof
+from app.services.pos_manual_room_posting_assertion import KIND as MANUAL_POSTING_KIND
 from app.services.integration_linkage_audit_service import accepted_linkage_audit
 
 router = APIRouter()
@@ -64,7 +65,7 @@ def _private_delivery_access(db,user):
 
 def _require_delivery_access(db,user,item_id):
     row=get_item(db,item_id)
-    if (is_delivery_row(row) or row.source_app == 'staff') and not _private_delivery_access(db,user):
+    if (is_delivery_row(row) or row.source_app == 'staff' or row.source_entity_type == MANUAL_POSTING_KIND) and not _private_delivery_access(db,user):
         raise HTTPException(404,'Review item not found.')
     return row
 

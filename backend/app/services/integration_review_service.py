@@ -18,6 +18,7 @@ from app.services.bir_service import ensure_date_unlocked
 from app.services.cashflow_service import FINANCIAL_ACCOUNT_TYPES, create_money_transaction, create_receivable
 from app.services.account_mapping_service import resolve_record_accounts
 from app.services.payable_adjustment_service import apply_purchase_return_adjustment
+from app.services.pos_manual_room_posting_assertion import EVENT as MANUAL_POSTING_EVENT, KIND as MANUAL_POSTING_KIND
 from app.services.journal_integrity_service import money, validate_journal
 from app.services.expected_delivery_reference import (PRIVATE_TYPES, is_delivery_payload, is_delivery_row, normalize_delivery, same_delivery, preview_delivery, staff_purchase_duplicate)
 
@@ -208,7 +209,7 @@ def _pos_evidence_replay(existing, payload):
             or existing.financial_effect != payload.financial_effect
             or existing.currency != payload.currency
             or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
-        if payload.source_entity_type == 'room_charge':
+        if payload.source_entity_type in {'room_charge', MANUAL_POSTING_KIND}:
             raise ValueError('POS room-charge evidence changed. Review the original record.')
         if payload.source_entity_type != 'cashflow_transaction':
             raise ValueError('POS order or void evidence changed. Review the original record.')
@@ -216,18 +217,30 @@ def _pos_evidence_replay(existing, payload):
     return _serialize(existing)
 
 
-def create_review_item(db: Session, payload: IntegrationReviewCreate):
+def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False):
+    manual_prefix = 'pos:' + MANUAL_POSTING_KIND + ':'
+    if (payload.source_entity_type == MANUAL_POSTING_KIND
+            or payload.payload.get('event_type') == MANUAL_POSTING_EVENT
+            or payload.source_event_id.startswith(manual_prefix)
+            or (payload.idempotency_key or '').startswith(manual_prefix)):
+        if (not trusted_manual_posting_assertion or payload.source_app != 'pos'
+                or payload.source_entity_type != MANUAL_POSTING_KIND
+                or payload.financial_effect != 'reference_only'
+                or payload.amount != 0 or payload.proposed_account_id or payload.proposed_journal):
+            raise ValueError('Manual posting assertions require the authenticated review-only POS adapter.')
     private_delivery = is_delivery_payload(payload)
     if private_delivery:
         payload = normalize_delivery(payload)
     validation = validate_review_payload(db, payload)
     source_app = payload.source_app.strip().lower()
     pos_evidence = source_app == 'pos' and payload.source_entity_type in {
-        'cashflow_transaction', 'order_finalized', 'order_voided', 'room_charge',
+        'cashflow_transaction', 'order_finalized', 'order_voided', 'room_charge', MANUAL_POSTING_KIND,
     }
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
     if existing:
+        if existing.source_entity_type == MANUAL_POSTING_KIND and not trusted_manual_posting_assertion:
+            raise ValueError('Reserved manual posting assertion identity.')
         if pos_evidence:
             return _pos_evidence_replay(existing, payload)
         if private_delivery and not same_delivery(existing,payload):
@@ -333,7 +346,7 @@ def _visible_review_query(db: Session, *, status=None, source_app=None, financia
     """
     query = db.query(IntegrationReviewItem)
     if not include_private_deliveries:
-        query = query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES), IntegrationReviewItem.source_app != 'staff')
+        query = query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES | {MANUAL_POSTING_KIND}), IntegrationReviewItem.source_app != 'staff')
     if status:
         query = query.filter(IntegrationReviewItem.status == status)
     if source_app:
@@ -534,7 +547,7 @@ def delivery_evidence(rows, *, now=None) -> dict:
 def summary(db: Session, *, include_private_deliveries=True):
     query=db.query(IntegrationReviewItem)
     if not include_private_deliveries:
-        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES), IntegrationReviewItem.source_app != 'staff')
+        query=query.filter(~IntegrationReviewItem.source_entity_type.in_(PRIVATE_TYPES | {MANUAL_POSTING_KIND}), IntegrationReviewItem.source_app != 'staff')
     rows=query.all()
     superseded_paid_ids = _staff_payroll_superseded_paid_ids(rows)
     # Resolve Approved/Paid partners from one snapshot, avoiding per-row SQL.
@@ -662,6 +675,8 @@ def _current_validation(db: Session, row: IntegrationReviewItem, *, selected_acc
 
 def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None):
     row = _locked_item(db, item_id)
+    if row.source_entity_type == MANUAL_POSTING_KIND:
+        raise ValueError('Manual posting assertion remains unverified until authoritative provider evidence is reconciled.')
     if row.status == 'accepted':
         return _serialize(row,db if is_delivery_row(row) else None)
     if row.status != 'ready_for_review':
@@ -1105,6 +1120,8 @@ def reject_item(db: Session, item_id: int, reason: str | None, username: str | N
 
 def retry_item(db: Session, item_id: int, username: str | None):
     row = _locked_item(db, item_id)
+    if row.source_entity_type == MANUAL_POSTING_KIND:
+        raise ValueError('Manual posting assertions are immutable documentary evidence.')
     if is_delivery_row(row):
         raise ValueError('Expected delivery evidence is immutable; refresh reconciliation review rather than retry processing.')
     if row.status not in {'validation_failed', 'rejected'}:
