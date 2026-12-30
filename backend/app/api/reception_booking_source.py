@@ -24,6 +24,7 @@ from app.services.reception_room_catalog import cached_room_catalog
 from app.services.parent_room_registry import read_parent_registry
 from app.services.guest_service import folio_balance_summary
 from app.services.system_settings_service import load_system_settings
+from app.services.reception_room_state_coverage import room_state_coverage
 
 from app.api.reception_private import require_private_reception_peer
 
@@ -322,7 +323,9 @@ def booking_mirror_list(
                                         and all(source_id == linked_id for source_id in source_ids) else None)
         rows.append(row)
     return _reply(200, {"coverage": "partial_booking_mirror", "complete_manifest_verified": False,
-                       "property_id": property_id, "business_date": today, "retrieved_at": now.isoformat(), "rows": rows})
+                       "property_id": property_id, "business_date": today, "retrieved_at": now.isoformat(), "rows": rows,
+                       "room_state_coverage": room_state_coverage(db, property_id=property_id, now=now,
+                                                                    records=records, config=mapping_settings)})
 
 
 def _parent_registry_scope():
