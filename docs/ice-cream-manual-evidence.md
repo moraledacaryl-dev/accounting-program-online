@@ -1,0 +1,12 @@
+# Ice Cream: source-only, provisional manual receipt evidence
+
+This is an internal Accounting read-only proof, not an endpoint or a feature activation. Ice Cream uses the existing manual `ice_cream_sales` / `Intake` / `Sales (Ice Cream)` category and the Café Till. It is not Chiller or POS Café income and it does not create a separate physical drawer.
+
+A day-specific snapshot reports only the recorded, independently reviewed, canonical cash receipts from the existing Daily Cash workflow. It revalidates the actual configured IDs, category taxonomy, named identities, Manila business date, receipt hash, review marker, and competing reference/correlation evidence. It never writes a transaction, edits approvals, nor treats the combined Café drawer as a category-specific total. Its coverage is deliberately provisional and `complete` is always false. The supplied scope hash binds the existing exact configuration; a previous receipt-set hash may hold a changed snapshot. Consumers must not label this amount as total Ice Cream revenue, daily reconciliation or complete net sales. Missing/ambiguous/pending/reversed evidence is unavailable, not zero. A first read cannot independently prove the completeness of the register or immutable historic receipt content beyond the existing ledger and approval checks. Different-reference cross-system duplicates cannot be ruled out by a reference comparison alone.
+
+Before any complete-day Ice Cream source or parent transport:
+1. Establish an independent Ice Cream day register, owner-reviewed exact membership for this business date and all tender/refund classes. Bind immutable canonical original, adjustment and reversal evidence and distinguish no sales from no input.
+2. Prove exclusive category lineage through the actual POS category/item revision and Accounting links. A shared till close, similar amount or same category name is not a cross-system identity. Reject unknown and mixed ownership rather than adding both totals.
+3. Verify the named scoped reviewers, actual account/category identities and read-only source authorization before a separate reviewed transport and consumer. Keep missing/stale/mixed/duplicated/reversed data unavailable; show only the certified scope.
+
+The accompanying isolated fictional tests exercise actual Daily Cash submission and owner review with the internal reader. No production reads, data, keys, flags, migrations, grants, or deployment are included.
