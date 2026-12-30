@@ -6,13 +6,17 @@ clock. POS #185's hosted tests separately exercise real checkout/refund.
 """
 import copy
 import json
+from io import BytesIO
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 
+from app.api import parent_chiller_source as transport
 from app.api.integrations_pos_review import cashflow
 from app.db.database import Base
 from app.models.entities import (
@@ -193,3 +197,101 @@ def test_empty_database_does_not_report_a_verified_zero(data):
             db.delete(row)
         db.commit()
     assert read(data) is None
+
+
+OPERATIONS_KEY = 'Fict-Operations-9L2uNq5zJ8vT1sD7wC0bR3xA'
+POS_KEY = 'Fict-Manifest-5K3vPx2nD8wR6sB0aT7hV1jQ'
+
+
+def bind_transport(monkeypatch):
+    monkeypatch.setenv('ACCOUNTING_PARENT_CHILLER_SOURCE_ENABLED', 'true')
+    monkeypatch.setenv('ACCOUNTING_CHILLER_PROPERTY_ID', '253718')
+    monkeypatch.setenv('ACCOUNTING_CHILLER_MAPPING_REVISION', 'fictional-chiller-v1')
+    monkeypatch.setenv('ACCOUNTING_CHILLER_MAPPING_SHA256', 'a' * 64)
+    raw = json.dumps(SCOPE, sort_keys=True)
+    monkeypatch.setenv('ACCOUNTING_CHILLER_ACCOUNT_SCOPE_JSON', raw)
+    monkeypatch.setenv('ACCOUNTING_CHILLER_ACCOUNT_SCOPE_SHA256', sha256(raw.encode()).hexdigest())
+    monkeypatch.setenv('ACCOUNTING_PARENT_CHILLER_KEY', OPERATIONS_KEY)
+    monkeypatch.setenv('POS_CHILLER_MANIFEST_KEY', POS_KEY)
+
+
+def chiller_request(*, key=OPERATIONS_KEY, peer='127.0.0.1', forwarded=False, query=b'', duplicate=False):
+    headers = [(b'x-parent-chiller-key', key.encode())] if key else []
+    if duplicate:
+        headers *= 2
+    if forwarded:
+        headers.append((b'x-real-ip', b'127.0.0.1'))
+    return Request({'type': 'http', 'method': 'GET', 'scheme': 'http',
+                    'path': '/api/integrations/reception/parent-chiller-receipts', 'query_string': query,
+                    'headers': headers, 'client': (peer, 1234), 'server': ('127.0.0.1', 8000)})
+
+
+def mock_pos(monkeypatch, body=None, *, status=200):
+    class Response(BytesIO):
+        def getheader(self, name, default=''):
+            return {'content-type': 'application/json', 'cache-control': 'private, no-store'}.get(name.lower(), default)
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ('127.0.0.1', 8100, 2)
+        def request(self, method, path, headers):
+            assert method == 'GET' and path == transport.POS_PATH
+            assert headers['X-POS-Chiller-Manifest-Key'] == POS_KEY
+            assert 'X-Parent-Chiller-Key' not in headers
+        def getresponse(self):
+            response = Response(json.dumps(body if body is not None else {
+                'property_id': '253718', 'candidates': FIX['envelope']}).encode())
+            response.status = status
+            return response
+        def close(self):
+            pass
+    monkeypatch.setattr(transport.http.client, 'HTTPConnection', Connection)
+
+
+def test_actual_accounting_reader_and_receiver_return_aggregate_only(data, monkeypatch):
+    bind_transport(monkeypatch)
+    mock_pos(monkeypatch)
+    with Session(data) as db:
+        assert transport.parent_chiller(chiller_request(), db).status_code == 503
+    accept(data)
+    with Session(data) as db:
+        response = transport.parent_chiller(chiller_request(), db)
+        assert response.status_code == 200 and response.headers['cache-control'] == 'private, no-store'
+        body = json.loads(response.body)
+        assert body == {
+            'property_id': '253718', 'business_date': DAY.isoformat(),
+            'coverage': 'matched_chiller_ledger_receipts', 'currency': 'PHP',
+            'observed_at': NOW.isoformat(), 'scope_revision': transport.configuration()[3],
+            'tenders': {'cash': {'receipt_count': 1, 'ledger_net_centavos': 2500},
+                        'gcash': {'receipt_count': 1, 'ledger_net_centavos': 2500}},
+        }
+        assert 'FICT-' not in json.dumps(body) and 'refund_id' not in json.dumps(body)
+
+
+@pytest.mark.parametrize('kind', ['wrong_property', 'extra_private_field', 'stale', 'no_data', 'http_failure'])
+def test_invalid_pos_transport_fails_closed(data, monkeypatch, kind):
+    bind_transport(monkeypatch)
+    accept(data)
+    body = {'property_id': '253718', 'candidates': copy.deepcopy(FIX['envelope'])}
+    if kind == 'wrong_property': body['property_id'] = 'other'
+    elif kind == 'extra_private_field': body['guest'] = 'Fictional guest'
+    elif kind == 'stale': body['candidates']['observed_at'] = (NOW - timedelta(minutes=3)).isoformat()
+    elif kind == 'no_data': body['candidates'] = None
+    mock_pos(monkeypatch, body, status=503 if kind == 'http_failure' else 200)
+    with Session(data) as db:
+        assert transport.parent_chiller(chiller_request(), db).status_code == 503
+
+
+def test_accounting_transport_rejects_forwarded_public_disabled_wrong_and_reused_keys(data, monkeypatch):
+    bind_transport(monkeypatch)
+    for req, expected in [(chiller_request(peer='192.0.2.1'), 404), (chiller_request(forwarded=True), 404),
+                          (chiller_request(query=b'date=2026-01-01'), 404), (chiller_request(key='wrong'), 401),
+                          (chiller_request(key=None), 401), (chiller_request(duplicate=True), 401)]:
+        with Session(data) as db:
+            response = transport.parent_chiller(req, db)
+            assert response.status_code == expected and response.headers['cache-control'] == 'private, no-store'
+    monkeypatch.setenv('POS_CHILLER_MANIFEST_KEY', OPERATIONS_KEY)
+    with Session(data) as db:
+        assert transport.parent_chiller(chiller_request(), db).status_code == 503
+    monkeypatch.setenv('ACCOUNTING_PARENT_CHILLER_SOURCE_ENABLED', 'false')
+    with Session(data) as db:
+        assert transport.parent_chiller(chiller_request(), db).status_code == 404

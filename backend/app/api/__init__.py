@@ -142,3 +142,9 @@ api_router.include_router(staff_scope_setup_router,prefix='/staff-scope-setup',t
 
 from app.api.historical_cash_evidence import router as historical_cash_evidence_router
 api_router.include_router(historical_cash_evidence_router,prefix='/historical-cash-evidence',tags=['historical-cash-evidence'])
+
+from app.api.parent_chiller_source import router as parent_chiller_source_router
+api_router.include_router(parent_chiller_source_router, prefix='/integrations/reception', tags=['private-chiller-source'])
+
+from app.api.parent_ice_cream_source import router as parent_ice_cream_source_router
+api_router.include_router(parent_ice_cream_source_router, prefix='/integrations/reception', tags=['private-ice-cream-source'])
