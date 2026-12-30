@@ -208,6 +208,8 @@ def _pos_evidence_replay(existing, payload):
             or existing.financial_effect != payload.financial_effect
             or existing.currency != payload.currency
             or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
+        if payload.source_entity_type == 'room_charge':
+            raise ValueError('POS room-charge evidence changed. Review the original record.')
         if payload.source_entity_type != 'cashflow_transaction':
             raise ValueError('POS order or void evidence changed. Review the original record.')
         raise ValueError('POS receipt or refund evidence changed. Review the original record.')
@@ -221,7 +223,7 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate):
     validation = validate_review_payload(db, payload)
     source_app = payload.source_app.strip().lower()
     pos_evidence = source_app == 'pos' and payload.source_entity_type in {
-        'cashflow_transaction', 'order_finalized', 'order_voided',
+        'cashflow_transaction', 'order_finalized', 'order_voided', 'room_charge',
     }
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
