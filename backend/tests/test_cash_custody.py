@@ -171,3 +171,91 @@ def test_overnight_review_visible_on_review_day_and_hold_survives_rollover(ctx,m
     state['id']=11
     assert entries()==[]
     assert db.execute(select(CashReconciliation)).scalars().all()==[]
+
+
+def _fictional_transfer(day, **changes):
+    # Exact POS v2 _push_transfer wire, with fictional drawer identities.
+    return {'transfer_date': day, 'from_account_id': 22, 'to_account_id': 24,
+            'amount': 50.0, 'reference_no': 'FICTIONAL-MOVE',
+            'notes': 'Fictional drawer handover', 'status': 'posted',
+            'auto_post_accounting': False, 'allow_overdraw': True,
+            'external_source': 'dedicated_pos_cloud',
+            'external_id': 'cash-transfer:12345678-1234-1234-1234-123456789012',
+            **changes}
+
+
+@pytest.mark.parametrize('change', [
+    {'amount': 51.0}, {'from_account_id': 23}, {'to_account_id': 25},
+    {'transfer_date': '2026-01-01'}, {'reference_no': 'CHANGED'},
+    {'notes': 'Changed reason'},
+])
+def test_pos_transfer_replay_rejects_changed_documentary_evidence(ctx, change):
+    from fastapi import HTTPException
+    from app.api.integrations_pos_review import transfer
+    from app.models.entities import IntegrationReviewItem
+    db, _, _, _ = ctx
+    body = _fictional_transfer(business_today())
+    first = transfer(body, db, None)
+    assert first['financial_effect'] == 'reference_only'
+    assert transfer(dict(reversed(list(body.items()))), db, None)['id'] == first['id']
+    with pytest.raises(HTTPException) as exc:
+        transfer({**body, **change}, db, None)
+    assert exc.value.status_code == 400
+    assert db.query(IntegrationReviewItem).count() == 1
+    assert db.query(AccountTransfer).count() == db.query(MoneyTransaction).count() == 0
+
+
+def test_independent_verified_shift_counts_cannot_certify_specific_pos_transfer(ctx):
+    from app.api.integrations_pos_review import transfer
+    from app.services.pos_transfer_custody_hold import inspect_transfer_custody
+    db, client, state, _ = ctx
+    day = business_today()
+    receipt = transfer(_fictional_transfer(day), db, None)
+    first = inspect_transfer_custody(db, receipt['id'])
+    assert first['state'] == 'held' and not first['complete']
+    assert first['receipt'] == 'documentary_transfer_review'
+    assert first['reason'] == 'missing_or_ambiguous_verified_shift_counts'
+
+    # Actual separately assigned actors capture and close their own physical
+    # counts; owner independently checks each count. Deltas match perfectly.
+    ids = []
+    for actor, box, key, balance in [
+        (11, 'reception_drawer', UUID, '50.00'),
+        (12, 'bar_till', '22345678-1234-1234-1234-123456789012', '150.00'),
+    ]:
+        state['id'] = actor
+        start = client.post(P+'/open', headers=h(actor), json=opening(account=box, request_key=key))
+        assert start.status_code == 200, start.text
+        rid = start.json()['id']
+        ids.append(rid)
+        finish = client.post(P+f'/{rid}/close', headers=h(actor), json=closing(amount=balance))
+        assert finish.status_code == 200, finish.text
+        state['id'] = 1
+        check = client.post(P+f'/{rid}/review', headers=h(1), json={
+            'decision': 'verified', 'opening': '100.00', 'closing': balance,
+            'reason': 'Independent shift-count check'})
+        assert check.status_code == 200, check.text
+
+    evidence = inspect_transfer_custody(db, receipt['id'])
+    assert evidence['receipt'] == 'documentary_transfer_review'
+    assert evidence['shift_counts'] == 'independent_verified_shift_counts_only'
+    assert evidence['transfer_custody'] == 'unverified'
+    assert evidence['reason'] == 'transfer_specific_before_after_and_receipt_missing'
+    assert evidence['state'] == 'held' and evidence['complete'] is False
+    assert db.query(AccountTransfer).count() == db.query(MoneyTransaction).count() == 0
+    assert db.query(CashReconciliation).count() == 0
+
+
+@pytest.mark.parametrize('changes', [
+    {'external_id': 'LEGACY-TRANSFER'}, {'from_account_id': 24},
+    {'amount': -50.0}, {'transfer_date': 'not-a-date'},
+    {'auto_post_accounting': True},
+])
+def test_transfer_custody_proof_holds_unverified_identity(ctx, changes):
+    from app.api.integrations_pos_review import transfer
+    from app.services.pos_transfer_custody_hold import inspect_transfer_custody
+    db, _, _, _ = ctx
+    receipt = transfer(_fictional_transfer(business_today(), **changes), db, None)
+    result = inspect_transfer_custody(db, receipt['id'])
+    assert result['complete'] is False and result['receipt'] == 'unverified'
+    assert db.query(AccountTransfer).count() == db.query(MoneyTransaction).count() == 0
