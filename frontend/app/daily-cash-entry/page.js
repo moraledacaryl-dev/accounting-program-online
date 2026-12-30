@@ -7,6 +7,7 @@ import {request,me,logout} from '../../lib/api';
 import {useAppShell} from '../../components/app-shell/AppShellContext';
 import styles from './daily-cash.module.css';
 
+const cashLabel=type=>type==='Expense'?'Cash paid':type==='Intake'?'Cash received':'Cash amount';
 const fmt=value=>'PHP '+value;
 const manilaTime=value=>{const stamp=value?new Date(value):null;return stamp&&!Number.isNaN(stamp.getTime())?stamp.toLocaleString('en-PH',{timeZone:'Asia/Manila',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})+' (Manila)':'Time unavailable';};
 const readable=value=>({'pending_approval':'Awaiting owner review','approved':'Confirmed','cancelled':'Not approved','posted':'Posted','reversed':'Reversed'})[value]||'Review required';
@@ -105,12 +106,12 @@ function Work({user}) {
           <label>Cash account<select required value={account} onChange={e=>{setAccount(e.target.value);setCategory('');}}><option value="">Choose account</option>{accountOptions.map(a=><option key={a.key} value={a.key}>{a.label}</option>)}</select></label>
           <label>Category<select required value={category} disabled={!account||busy} onChange={e=>setCategory(e.target.value)}><option value="">Choose category</option>{categories.map(c=><option key={c.key} value={c.key}>{c.type} · {c.label}</option>)}</select></label>
           <label>Receipt / voucher number<input required maxLength={120} value={receipt} onChange={e=>setReceipt(e.target.value)}/></label>
-          <label>{selected?.type==='Expense'?'Cash paid (PHP)':'Cash received (PHP)'}<input required type="number" min=".01" max="9999999.99" step=".01" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+          <label>{cashLabel(selected?.type)} (PHP)<input required type="number" min=".01" max="9999999.99" step=".01" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)}/></label>
           {category==='pool_sales'&&<><label>Paid adults<input required type="number" min="0" max="1000" step="1" value={adults} onChange={e=>setAdults(e.target.value)}/></label><label>Paid children<input required type="number" min="0" max="1000" step="1" value={childrenCount} onChange={e=>setChildrenCount(e.target.value)}/></label></>}
           {category==='pool_sales'&&data.pool_tariff&&<PoolEstimate key={data.pool_tariff.current?.revision} price={data.pool_tariff.current} adults={adults} children={childrenCount} amount={amount}/>}
           <label className={styles.full}>Short note<input required maxLength={400} value={note} onChange={e=>setNote(e.target.value)} placeholder="What was paid or received?"/></label>
         </fieldset><button type="submit" className="primary" disabled={busy||!selected||!receipt||!amount||!note}>Save for owner review</button></form>
-      <div className={styles.card}><h2>My receipts today</h2>{data.entries.length===0?<p>No receipts recorded.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {fmt(r.amount)}</strong><span>{r.account_label} · {r.receipt_no}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<ReceiptPrice row={r}/><span>{readable(r.status)}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.reviewed_at&&<span>Reviewed {manilaTime(r.reviewed_at)}</span>}</article>)}</div>
+      <div className={styles.card}><h2>My receipts today</h2>{data.entries.length===0?<p>No receipts recorded.</p>:data.entries.map(r=><article className={styles.entry} key={r.id}><strong>{r.category_label} · {cashLabel(r.type)} {fmt(r.amount)}</strong><span>{r.account_label} · {r.receipt_no}</span>{r.category==='pool_sales'&&<span>{r.pool_adults} paid adults · {r.pool_children} paid children</span>}<ReceiptPrice row={r}/><span>{readable(r.status)}</span><span>Recorded {manilaTime(r.captured_at)}</span>{r.reviewed_at&&<span>Reviewed {manilaTime(r.reviewed_at)}</span>}</article>)}</div>
       <div className={styles.card}><h2>Online receipts, transfers and daily close</h2><ul><li>{data.online_status}</li><li>{data.transfer_status}</li><li>{data.close_status}</li></ul>
         {accountOptions.some(a=>a.key==='reception_drawer')&&<a href="/reception-transactions">Open verified Reception drawer summary</a>}
       </div>
