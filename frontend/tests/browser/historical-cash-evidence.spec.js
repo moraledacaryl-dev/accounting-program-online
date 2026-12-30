@@ -23,6 +23,7 @@ for(const [label,width,height] of [['desktop',1536,864],['tablet',768,1024]]){
    });
    await page.goto('/historical-cash-review');
    await expect(page.getByRole('heading',{name:'Historical cash review'})).toBeVisible();
+   await expect(page.getByText('No historical evidence staged yet.')).toBeVisible();
    await expect(page.getByRole('button',{name:'Stage evidence only'})).toBeDisabled();
    await page.getByLabel('Historical source rows').fill(['BATCH','FICT-ROW-1','2025-01-01','Expense OUT','Historical cash','Unknown','Supplies','125.00','Fictional grocery','MISSING','Unmapped account','https://docs.google.com/spreadsheets/d/FICT/edit',''].join('\t'));
    await page.getByRole('button',{name:'Preview rows'}).click();await expect(page.getByText('1 source rows ready to stage')).toBeVisible();
@@ -60,4 +61,55 @@ test('preview keeps advances, refunds and noncash apart from ordinary expenses',
  await page.getByLabel('Historical source rows').fill([one('FICT-A','Expense OUT','Cash Advance','Salary advance'),one('FICT-B','Expense OUT','Refunds','Cancelled booking'),one('FICT-C','NONCASH — EXCLUDE','Discount','Already net'),one('FICT-D','Expense OUT','Sales (Pool)','Incorrect legacy type')].join('\n'));
  await page.getByRole('button',{name:'Preview rows'}).click();
  for(const kind of ['cash advance candidate','refund candidate','noncash discount','other hold'])await expect(page.getByText(kind+' · Historical cash')).toBeVisible();
+});
+
+test('owner can open evidence on a later page and recover the same page after an outage',async({page})=>{
+ await page.setViewportSize({width:820,height:1024});
+ const writes=[];
+ let unavailable=false;
+ await page.route('**/api/**',route=>{
+  const req=route.request(),url=new URL(req.url());
+  if(req.method()!=='GET'){writes.push(req.method());return route.abort();}
+  if(url.pathname==='/api/auth/me')return route.fulfill({json:{id:1,role:'owner',username:'fixture-owner',permissions:['*']}});
+  if(url.pathname==='/api/account-setup/review')return route.fulfill({json:{accounts:[],identities:[]}});
+  if(url.pathname!=='/api/historical-cash-evidence/')return route.fulfill({status:404,json:{}});
+  if(unavailable)return route.fulfill({status:503,json:{detail:'Practice outage'}});
+  const offset=Number(url.searchParams.get('offset'));
+  const rows=Array.from({length:50},(_,index)=>{
+   const id=offset+index+1;
+   return {id,source:{source_ref:'TEST-'+id,source_date:'2025-01-01',kind:'receipt_candidate',
+    source_link:'https://example.invalid/'+id,hold_reason:'Check source'},ledger_state:'not_posted'};
+  });
+  return route.fulfill({json:{rows,total:100,ledger_state:'not_posted'}});
+ });
+ await page.goto('/account-setup');
+ await page.getByRole('link',{name:'Review historical cash evidence'}).click();
+ await page.getByRole('button',{name:'Next',exact:true}).click();
+ const open=page.getByRole('button',{name:'Review source TEST-51',exact:true});
+ await open.click();
+ const heading=page.getByRole('heading',{name:'Review TEST-51',exact:true});
+ await expect(heading).toBeInViewport();
+ await expect(heading).toBeFocused();
+ await page.getByLabel('Review reason').fill('Unsaved fixture');
+ await open.click();
+ await expect(page.getByLabel('Review reason')).toHaveValue('Unsaved fixture');
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await expect(heading).toHaveCount(0);
+ await expect(open).toBeVisible();
+ unavailable=true;
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ const retry=page.getByRole('button',{name:'Retry evidence list'});
+ await expect(retry).toBeVisible();
+ await expect(page.getByText('No historical evidence staged yet.')).toHaveCount(0);
+ await expect(page.getByRole('article')).toHaveCount(0);
+ unavailable=false;
+ await retry.click();
+ await open.click();
+ await expect(heading).toBeInViewport();
+ await expect(page.getByLabel('Review reason')).toHaveValue('');
+ await expect(page.getByRole('button',{name:'Save evidence review'})).toBeDisabled();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(open).toBeFocused();
+ expect(writes).toEqual([]);
 });
