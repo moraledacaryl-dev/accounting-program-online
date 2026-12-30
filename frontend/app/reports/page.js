@@ -30,6 +30,13 @@ function monthStartISO() {
 const closeRoutes = { draft_records: '/approvals', unreconciled_cashflow_accounts: '/cashflow/reconciliation', unposted_payroll_periods: '/payroll-periods', ar_over_30_days: '/cashflow/receivables', ap_over_30_days: '/cashflow/payables', low_stock_items: '/inventory-items' };
 const exceptionLabels = { draft_records: 'Draft or pending records', unreconciled_cashflow_accounts: 'Unreconciled cash and bank accounts', unposted_payroll_periods: 'Unposted payroll periods', ar_over_30_days: 'Receivables over 30 days', ap_over_30_days: 'Payables over 30 days', low_stock_items: 'Low stock items' };
 
+function periodLabel({ start_date: start, end_date: end }) {
+  if (start && end) return `${start} to ${end}`;
+  if (start) return `dates from ${start}`;
+  if (end) return `dates through ${end}`;
+  return 'all dates';
+}
+
 function currency(value) {
   return value == null || value === '' ? '—' : Number(value).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 }
@@ -150,11 +157,15 @@ export default function ReportsPage() {
         fetchSettlements({ limit: 200 }),
       ]);
       if (request !== reportRequest.current) return;
-      const wrongPeriod = [reportData?.period, statementData?.period].some(period => period && (
-        (period.start_date ?? '') !== filters.start_date || (period.end_date ?? '') !== filters.end_date
-      ));
-      if (!reportData?.period || wrongPeriod || (filters.as_of_date &&
-          [agingData?.as_of_date, statementData?.period?.as_of_date].some(date => date && date !== filters.as_of_date))) {
+      // The API echoes omitted bounds as null. Aging defaults to Manila today,
+      // while statements use the selected end date first.
+      const matchesPeriod = period => period?.start_date === (filters.start_date || null)
+        && period?.end_date === (filters.end_date || null);
+      const statementDate = filters.as_of_date || filters.end_date;
+      if (!matchesPeriod(reportData?.period) ||
+          (statementData?.period && !matchesPeriod(statementData.period)) ||
+          (statementDate && statementData?.period?.as_of_date && statementData.period.as_of_date !== statementDate) ||
+          (filters.as_of_date && agingData?.as_of_date && agingData.as_of_date !== filters.as_of_date)) {
         throw new Error('Report dates could not be confirmed. Refresh to try again.');
       }
       setLoadedFilters(filters);
@@ -403,8 +414,6 @@ export default function ReportsPage() {
       <section className="section">
         <h1>Reports & Reconciliation</h1>
         <p className="muted">Financial statements, aging, and close readiness. All amounts are in PHP.</p>
-        {!!notice && (notice !== 'Reports refreshed.' || reportCurrent) && <p className="success-text" role="status" aria-live="polite">{notice}</p>}
-        {!!error && <p className="error-text" role="alert">{error}</p>}
         <div className="form-grid">
           <label>
             Period Start
@@ -423,8 +432,10 @@ export default function ReportsPage() {
           <button onClick={reloadFromFilters}>Refresh</button>
           <button className="secondary" onClick={exportCsv} disabled={!reportCurrent}>Export CSV</button>
         </div>
+        {!!notice && (notice !== 'Reports refreshed.' || reportCurrent) && <p className="success-text" role="status" aria-live="polite">{notice}</p>}
+        {!!error && <p className="error-text" role="alert">{error}</p>}
         {loadedFilters && <p className="muted">
-          Showing report for {loadedFilters.start_date || 'all dates'} to {loadedFilters.end_date || 'latest'} · Aging as of {aging?.as_of_date || loadedFilters.as_of_date || 'today'}
+          Showing report for {periodLabel(loadedFilters)} · Aging as of {aging?.as_of_date || 'unconfirmed'}
         </p>}
         {reportState === 'loading' ? <p aria-live="polite">Loading reports…</p> :
           reportState === 'failed' ? <p>{loadedFilters ? 'Previous figures only. Refresh to apply selected dates.' : 'Report unavailable. Try Refresh.'}</p> :
@@ -441,19 +452,19 @@ export default function ReportsPage() {
         </div>
       </section>
 
-      <div hidden={!loadedFilters || activeView !== 'overview'}>
+      <div hidden={activeView !== 'overview'} aria-busy={reportState === 'loading'}>
       <section className="section">
         <h2>Close Readiness</h2>
-        <div className="row wrap">
+        {reportCurrent && report?.close_readiness ? <div className="row wrap">
           <span className={`badge ${readinessTone(report?.close_readiness?.status)}`}>Status {report?.close_readiness?.status || 'checking'}</span>
           <span className="badge">Score {number(report?.close_readiness?.score)} / 100</span>
           <span className={`badge ${report?.close_readiness?.can_close ? 'success' : 'danger'}`}>{report?.close_readiness?.can_close ? 'Close allowed' : 'Close blocked'}</span>
-        </div>
-        <p className="muted">{report?.close_readiness?.summary || 'Refresh the report to calculate close readiness.'}</p>
+        </div> : <p className="muted">{reportState === 'loading' ? 'Checking close readiness…' : 'Close readiness unavailable for selected dates.'}</p>}
+        {reportCurrent && report?.close_readiness?.summary && <p className="muted">{report.close_readiness.summary}</p>}
         <table className="table dense-table" aria-label="Close readiness checks" style={{ marginTop: 10 }}>
           <thead><tr><th scope="col">Check</th><th scope="col">Count</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
           <tbody>
-            {(report?.close_readiness?.checks || []).map((row) => (
+            {(reportCurrent ? report?.close_readiness?.checks || [] : []).map((row) => (
               <tr key={row.key}>
                 <td>{row.label}</td>
                 <td>{number(row.value)}</td>
@@ -461,7 +472,7 @@ export default function ReportsPage() {
                 <td>{!row.passed && closeRoutes[row.key] ? <Link href={closeRoutes[row.key]}>{row.action}</Link> : row.action}</td>
               </tr>
             ))}
-            {!report?.close_readiness?.checks?.length && <tr><td colSpan="4" className="muted">No close-readiness checks loaded.</td></tr>}
+            {(!reportCurrent || !report?.close_readiness?.checks?.length) && <tr><td colSpan="4" className="muted">No close-readiness checks loaded.</td></tr>}
           </tbody>
         </table>
       </section>
@@ -498,7 +509,7 @@ export default function ReportsPage() {
                 <td>{v}</td>
               </tr>
             ))}
-            {!report?.exceptions && <tr><td colSpan="2" className="muted">No exception data.</td></tr>}
+            {!report?.exceptions && <tr><td colSpan="2" className="muted">Exception data unavailable.</td></tr>}
           </tbody>
         </table>
       </section>
@@ -518,7 +529,7 @@ export default function ReportsPage() {
                 <td>{currency(row.net_income)}</td>
               </tr>
             ))}
-            {!report?.module_breakdown?.length && <tr><td colSpan="6" className="muted">No module data.</td></tr>}
+            {!report?.module_breakdown?.length && <tr><td colSpan="6" className="muted">{report ? 'No module data.' : 'Module data unavailable.'}</td></tr>}
           </tbody>
         </table>
       </section>

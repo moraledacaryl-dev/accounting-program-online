@@ -29,14 +29,14 @@ async function mockReports(page) {
       exceptions: { unreconciled_cashflow_accounts: 12 },
     };
     if (pathname === '/api/reports/financial-statements') body = {
-      period: { ...period, as_of_date: searchParams.get('as_of_date') },
+      period: { ...period, as_of_date: searchParams.get('as_of_date') || period.end_date || '2026-12-30' },
       profit_and_loss: { revenue: [{ account_code: '4000', account_name: 'Sales', family: 'revenue', balance: 12345.67 }], expenses: [], totals: { revenue: 12345.67, net_income: 6913.57 } },
       balance_sheet: { assets: [], liabilities: [], equity: [] },
       trial_balance: { debit_total: 0, credit_total: 0, rows: [] },
       cash_flow: { operating_activities: [], investing_activities: [], financing_activities: [], unclassified_activities: [], totals: { cash_in: 0, cash_out: 0, net_cash_flow: 0 } },
     };
     if (pathname === '/api/reports/ar-ap-aging') body = {
-      as_of_date: searchParams.get('as_of_date'),
+      as_of_date: searchParams.get('as_of_date') || '2026-12-30',
       receivables: { items: [], total_outstanding: 0, bucket_totals: {} },
       payables: { items: [], total_outstanding: 0, bucket_totals: {} },
     };
@@ -160,4 +160,36 @@ test('a late failure cannot overwrite a newer applied period or change its CSV d
   expect(csv.searchParams.get('start_date')).toBe('2024-01-02');
   expect(csv.searchParams.get('end_date')).toBe('2024-01-31');
   await expect(page.getByText('Older failure')).toHaveCount(0);
+});
+
+test('omitted date bounds use returned statement and aging dates independently', async ({ page }) => {
+  await mockReports(page);
+  await page.goto('/reports');
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+  const exportButton = page.getByRole('button', { name: 'Export CSV', exact: true });
+  await expect(exportButton).toBeEnabled();
+  await page.getByLabel('Period Start').fill('');
+  await page.getByLabel('Period End').fill('2026-10-31');
+  await page.getByLabel('Aging As Of').fill('');
+  await refresh.click();
+  await expect(page.getByText(/Showing report/)).toContainText('dates through 2026-10-31 · Aging as of 2026-12-30');
+  await page.getByRole('button', { name: 'Financial Statements', exact: true }).click();
+  await expect(page.getByText('As of 2026-10-31', { exact: true })).toBeVisible();
+  await page.getByLabel('Period End').fill('');
+  await refresh.click();
+  await expect(page.getByText(/Showing report/)).toContainText('all dates · Aging as of 2026-12-30');
+  await expect(exportButton).toBeEnabled();
+});
+
+test('unconfirmed initial report retains sections without fabricated figures or a close decision', async ({ page }) => {
+  await mockReports(page);
+  await page.route('**/api/reports/management*', route => route.fulfill({ json: {
+    kpis: { income_total: 900 }, close_readiness: { can_close: true },
+  } }));
+  await page.goto('/reports');
+  await expect(page.getByText(/Report dates could not be confirmed/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Management KPIs' })).toBeVisible();
+  await expect(page.locator('.report-kpi__value').first()).toHaveText('—');
+  await expect(page.getByText(/Close allowed|Close blocked|Showing report/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Export CSV', exact: true })).toBeDisabled();
 });
