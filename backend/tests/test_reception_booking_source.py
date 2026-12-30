@@ -394,3 +394,142 @@ def test_certified_property_room_unit_cache_reuses_existing_active_mapping(conte
     setting.value_json=json.dumps({"beds24":{"enabled":True,"room_map_by_room_id":{"11":rooms[1].id,"12":rooms[0].id,"13":rooms[2].id}}})
     db.commit()
     assert all(r["unit_name"] is None for r in get())
+
+
+@pytest.fixture
+def room_state_context(context, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    from app.models.entities import Room, RoomType, SystemSetting
+    from app.services.beds24_service import load_beds24_settings
+    from app.services.reception_room_catalog import CACHE_KEY, project_catalog
+    from app.services import reception_room_catalog as catalog
+    from app.services import parent_booked_room_proof as booked
+    from test_reception_room_catalog import product, response
+
+    db, client = context
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED', 'true')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_ROOM_CATALOG_ENABLED', 'true')
+    # Existing protected source may have a catalog cache. Viewer reads must
+    # not touch provider, token refresh, parent cache or other services.
+    def forbidden(*args, **kwargs):
+        raise AssertionError('No provider read is allowed in viewer projection')
+    monkeypatch.setattr(catalog, '_get', forbidden)
+    monkeypatch.setattr(booked, '_get', forbidden)
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo('Asia/Manila')).date()
+    typ = RoomType(code='R11-CACHED', name='Fictional category')
+    db.add(typ)
+    db.flush()
+    rooms = [Room(room_no=str(n), name=f'Fictional room {n}', room_type_id=typ.id)
+             for n in (11, 12, 13, 14)]
+    db.add_all(rooms)
+    db.flush()
+    mapping = {str(n): room.id for n, room in zip((11, 12, 13, 14), rooms)}
+    db.add(SystemSetting(key='integrations', value_json=json.dumps({'beds24':{
+        'enabled': True, 'room_map_by_room_id': mapping, 'room_map_by_unit_id': {},
+        'auto_create_guest': False, 'auto_create_folio_mirror': False, 'auto_create_receivable_mirror': False,
+    }})))
+    db.commit()
+    cfg = load_beds24_settings(db)
+    payload = response(product(11, deps=(14,), logic='allRoomsAvailable'),
+                       product(12, deps=(14,), logic='allRoomsAvailable'),
+                       product(13), product(14, deps=(11, 12), logic='allRoomsAvailable'))
+    evidence = project_catalog(payload, '123', cfg, {r.id for r in rooms}, virtual_rooms=('14',),
+                               dependency_physical_rooms=('11', '12'), now=now)
+    db.add(SystemSetting(key=CACHE_KEY, value_json=json.dumps(evidence)))
+    db.commit()
+    return db, client, day, now, mapping
+
+
+def native_room(room_state_context, ident, room, status='confirmed', sub='none', *, departure=None):
+    from app.services.beds24_sync_service import sync_booking_payload
+    db, _, day, _, _ = room_state_context
+    data = {'id': ident, 'propertyId': 123, 'roomId': room, 'unitId': 1, 'roomQty': 1,
+            'arrival': day.isoformat(), 'departure': (departure or day + timedelta(days=1)).isoformat(),
+            'status': status, 'subStatus': sub, 'firstName': 'Fictional', 'lastName': 'Guest'}
+    result = sync_booking_payload(db, data, source_type='fictional-room-state-test')
+    assert result['ok']
+    return db.query(Beds24BookingMap).filter_by(beds24_booking_id=str(ident)).one()
+
+
+def read_room_state(room_state_context):
+    _, client, day, _, _ = room_state_context
+    response = client.get('/booking-mirror-list', headers={'X-Reception-Booking-Key': KEY})
+    assert response.status_code == 200 and response.headers['cache-control'] == 'private, no-store'
+    body = response.json()
+    result = body['room_state_coverage']
+    assert result['property_id'] == '123' and result['business_date'] == day.isoformat()
+    assert result['coverage'] == 'partial_room_state_guard' and result['complete_block_manifest'] is False
+    assert result['availability'] == {'state': 'unavailable', 'count': None,
+        'reason': 'provider_availability_and_complete_blocks_missing'}
+    assert result['physical_occupancy'] == {'state': 'unavailable', 'count': None,
+        'reason': 'authoritative_physical_occupancy_missing'}
+    assert 'Fictional' not in str(result) and 'map_fingerprint' not in str(result)
+    assert body['complete_manifest_verified'] is False and body['coverage'] == 'partial_booking_mirror'
+    return result, body['rows']
+
+
+def test_native_room_state_guard_never_infers_free_or_occupied_from_known_bookings(room_state_context):
+    result, rows = read_room_state(room_state_context)
+    assert not rows and result['physical_registry']['count'] == 3
+    assert result['black_status_subset']['count'] is None
+    native_room(room_state_context, 501, 14)
+    native_room(room_state_context, 502, 13)
+    result, rows = read_room_state(room_state_context)
+    assert len(rows) == 2
+    # All three physical rooms may be scheduled/booked, but this cannot
+    # independently certify their actual occupancy or available capacity.
+    assert result['physical_registry']['count'] == 3 and result['black_status_subset']['count'] is None
+
+
+def test_exact_native_black_physical_subset_only_not_complete_blocks_or_availability(room_state_context):
+    native_room(room_state_context, 503, 14)
+    black = native_room(room_state_context, 504, 13, status='black')
+    # Actual native importer normalizes unknown/non-guest statuses to confirmed.
+    # The new proof trusts exact source black status, not that fallback.
+    assert black.beds24_status == 'black' and black.local_booking.status == 'confirmed'
+    result, rows = read_room_state(room_state_context)
+    assert len(rows) == 1
+    assert result['black_status_subset']['coverage'] == 'positive_mirrored_provider_black_rooms'
+    assert result['black_status_subset']['count'] == 1
+    assert result['physical_registry']['count'] == 3
+
+
+@pytest.mark.parametrize('kind', ['virtual_black', 'combined_collision', 'stale_black', 'future_black',
+                                  'wrong_unit', 'wrong_property_in_raw', 'wrong_qty', 'mixed_status',
+                                  'wrong_link', 'stale_catalog', 'inactive_room', 'unknown_status'])
+def test_room_state_guard_holds_ambiguous_black_rows(room_state_context, kind):
+    import json
+    from app.models.entities import Room, SystemSetting
+    from app.services.reception_room_catalog import CACHE_KEY
+
+    db, _, day, now, mapping = room_state_context
+    if kind == 'virtual_black':
+        native_room(room_state_context, 505, 14, status='black')
+    elif kind == 'combined_collision':
+        native_room(room_state_context, 505, 11, status='black')
+        native_room(room_state_context, 506, 14)
+    else:
+        black = native_room(room_state_context, 505, 13, status='black')
+        raw = json.loads(black.raw_snapshot)
+        if kind == 'stale_black': black.last_synced_at = (now - timedelta(minutes=11)).isoformat()
+        elif kind == 'future_black': black.last_synced_at = (now + timedelta(minutes=1)).isoformat()
+        elif kind == 'wrong_unit': raw['unitId'] = 999
+        elif kind == 'wrong_property_in_raw': raw['propertyId'] = 456
+        elif kind == 'wrong_qty': raw['roomQty'] = 2
+        elif kind == 'mixed_status': raw['statusCode'] = 'confirmed'
+        elif kind == 'wrong_link': raw['id'] += 1
+        elif kind == 'unknown_status': raw['subStatus'] = 'UNKNOWN'
+        elif kind == 'inactive_room': db.get(Room, mapping['13']).is_active = False
+        elif kind == 'stale_catalog':
+            cache = db.query(SystemSetting).filter_by(key=CACHE_KEY).one()
+            old = json.loads(cache.value_json)
+            old['verified_at'] = (now - timedelta(days=2)).isoformat()
+            cache.value_json = json.dumps(old)
+        black.raw_snapshot = json.dumps(raw)
+        db.commit()
+    result, _ = read_room_state(room_state_context)
+    assert result['black_status_subset']['count'] is None
+    if kind in ('inactive_room', 'stale_catalog'):
+        assert result['physical_registry']['count'] is None
