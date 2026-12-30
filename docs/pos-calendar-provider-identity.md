@@ -1,0 +1,7 @@
+# POS calendar: native booking-identity provenance (source only)
+
+The existing authenticated Accounting integration account can read the existing `/reservations/bookings/calendar` under the existing booking-view permission. Only that account gets an additive `provider_identity` result; ordinary human booking-view responses remain unchanged.
+
+Version 1 is a verified **linked mirror identity**, not occupancy, live provider acknowledgment, or a full source manifest. It requires a single existing `Beds24BookingMap` bound to the same local Booking, the exact existing configured Reception property scope, strict native numeric IDs in both the canonical map and the raw snapshot, exact dates and active status, a successful timestamp less than 24 hours old and no conflicting local mappings. The existing native GET/sync path populates the map; no new external call or write occurs. Unknown, local, stale, malformed or mixed/mismatched property evidence returns `state: unavailable` without provider identifiers. No new secret, property config, permission, endpoint or mutation.
+
+POS's paired source-only consumer validates this result independently and persists provenance in its existing snapshot (not a new ledger), leaving original display and legacy keys intact. The sender gives no guarantee that a room charge was manually posted or acknowledged; the separate completion event and exact provider invoice verification remain future work.

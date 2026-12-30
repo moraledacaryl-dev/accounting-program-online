@@ -2,10 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_any_permissions, require_permissions
+from app.core.settings import settings
 from app.db.database import get_db
 from app.schemas.beds24 import Beds24FolioLineReclassifyPayload
 from app.schemas.common import BookingCreate, BookingUpdate, RoomBreakfastCreate
 from app.services.beds24_sync_service import reclassify_historical_folio_lines
+from app.services.pos_booking_provider_identity import add_pos_provider_identities
 from app.services.hospitality_service import (
     create_booking_with_accounting,
     create_room_breakfast_log,
@@ -35,7 +37,7 @@ def booking_calendar(
     user=Depends(require_permissions('bookings.view')),
 ):
     try:
-        return list_booking_calendar(
+        rows = list_booking_calendar(
             db,
             start_date=start_date,
             end_date=end_date,
@@ -43,6 +45,11 @@ def booking_calendar(
             status=status,
             channel_id=channel_id,
         )
+        # The existing authorized integration account may consume the narrow
+        # native mirror identity; human booking-view callers remain unchanged.
+        if settings.integration_username and getattr(user, 'username', None) == settings.integration_username:
+            return add_pos_provider_identities(db, rows)
+        return rows
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
