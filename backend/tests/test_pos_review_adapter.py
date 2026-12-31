@@ -6,7 +6,7 @@ from app.api.integrations_pos_review import cashflow, order, order_void, reconci
 def _capture(callable_, payload):
     db = MagicMock()
     with patch('app.api.integrations_pos_review.create_review_item') as create:
-        create.side_effect = lambda _db, review: review.model_dump()
+        create.side_effect = lambda _db, review, **kwargs: {**review.model_dump(), 'id': 9, 'status': 'ready_for_review'}
         return callable_(payload, db, MagicMock())
 
 
@@ -65,6 +65,9 @@ def test_reference_events_include_typed_targets():
     close_result = _capture(reconciliation, {
         'reconciliation_date': '2026-07-16',
         'shift_name': 'SHIFT-1',
+        'financial_account_id': 4,
+        'status': 'counted',
+        'lines': [{'line_label': 'Counted Cash', 'amount': 2000}],
         'actual_counted': 2000,
     })
     assert transfer_result['proposed_links']['target_type'] == 'pos_cash_transfer'
