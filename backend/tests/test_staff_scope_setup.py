@@ -150,3 +150,90 @@ def test_drift_never_rematches_by_name(ctx, change, expected):
     result = current(c)
     assert result['current_identity'] == expected
     assert result['online_link'] == 'Identity check required'
+
+
+def test_owner_reception_off_and_count_policy(ctx, monkeypatch):
+    db, _, c = ctx
+    for key in ('BROWSER_ENABLED', 'WORKFLOW_LINKS_ENABLED', 'DAILY_SCOPE_ENABLED',
+                'PAYMENT_REPORTED_DESTINATIONS_JSON'):
+        monkeypatch.delenv('ACCOUNTING_RECEPTION_' + key, raising=False)
+    db.get(FinancialAccount, 21).requires_physical_count = False
+    db.commit()
+    assert c.post(P+'/review', headers=h(1), json=payload()).status_code == 200
+    result = c.get(P+'/readiness', headers=h(1)).json()
+    checks = result['reception_setup']
+    assert all(checks[k] == 'Off' for k in ('Browser', 'Workflow links', 'Daily scope', 'Count scope'))
+    assert not result['flags_enabled']['online_receipts']
+    assert checks['Pool Money'] == 'Review account identity'
+    assert 'physical counts' in checks['Reception Drawer']
+    assert 'count_settings_missing' not in db.query(AuditEvent).filter_by(action=ACTION).one().after_json
+    assert checks['Receiving accounts'] == 'Five labelled destinations missing'
+    assert current(c)['reception_checks'] == {'Access': 'Resolve identity first'}
+
+
+@pytest.mark.parametrize('role', ['staff', 'parent', 'service', 'first_login'])
+def test_reception_diagnostics_private(ctx, monkeypatch, role):
+    db, state, c = ctx
+    state['id'] = 11
+    person = db.get(User, 11)
+    person.role = role if role in ('staff', 'parent') else 'owner'
+    person.must_change_password = role == 'first_login'
+    if role == 'service':
+        monkeypatch.setattr('app.services.account_setup.is_integration_username', lambda _: True)
+    db.commit()
+    response = c.get(P+'/readiness', headers=h(11))
+    assert response.status_code == 403
+    assert 'reception_setup' not in response.text and 'FICT-DRAWER' not in response.text
+
+
+def test_reception_setup_exact_grants_and_drift(ctx, monkeypatch):
+    db, _, c = ctx
+    db.get(User, 11).must_change_password = False
+    reported = {}
+    for i, key in enumerate(('owner_gcash', 'dad_gcash', 'bpi', 'metrobank', 'pnb'), 30):
+        kind = 'ewallet' if 'gcash' in key else 'bank'
+        code = f'FICT-{i}'
+        db.add(FinancialAccount(id=i, name=code, code=code, account_type=kind, currency='PHP',
+                                subtype='gcash' if kind == 'ewallet' else None,
+                                is_active=True, requires_physical_count=False))
+        db.add(AuditEvent(entity_type='financial_account', entity_id=i, action=REUSE_ACTION,
+                          username='fictional-owner', after_json=json.dumps(
+                              dict(identity_key=key, name=code, code=code, type=kind))))
+        reported['owner_bpi' if key == 'bpi' else key] = dict(id=i, code=code)
+    db.commit()
+    assert c.post(P+'/review', headers=h(1), json=payload(account_keys=['reception_drawer'])).status_code == 200
+    for key, value in {
+        'BROWSER_ENABLED':'true', 'BROWSER_USER_IDS':'11', 'DRAWER_SUMMARY_ENABLED':'true',
+        'CASH_KEY':'Fict-DrawerKey-h2z8qC6E1xP4Nv9L3ful', 'WORKFLOW_LINKS_ENABLED':'true',
+        'DAILY_SCOPE_ENABLED':'true', 'CASH_ACCOUNT_ID':'21', 'CASH_ACCOUNT_CODE':'FICT-DRAWER',
+        'DAILY_STAFF_USER_LINKS_JSON':'{"11":"101"}', 'DAILY_REVIEWER_IDS_JSON':'["1"]',
+        'PAYMENT_OBSERVATIONS_ENABLED':'true',
+        'PAYMENT_DESTINATIONS_JSON':json.dumps({v['id']:v['code'] for v in reported.values()}),
+        'PAYMENT_REPORTED_DESTINATIONS_JSON':json.dumps(reported),
+    }.items():
+        monkeypatch.setenv('ACCOUNTING_RECEPTION_'+key, value)
+    custody = dict(accounts={'reception_drawer':dict(id=21, code='FICT-DRAWER', type='cash_drawer')},
+                   staff={'11':dict(username='fictional-11', staff_id='101', department='Reception',
+                                    accounts=['reception_drawer'])}, reviewers={'1':'fictional-1'})
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_ENABLED', 'true')
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_SCOPE_JSON', json.dumps(custody))
+    response = c.get(P+'/readiness', headers=h(1))
+    assert 'Fict-DrawerKey' not in response.text and 'balance' not in response.text
+    checks = response.json()['reception_setup']
+    assert checks['Browser'] == checks['Daily scope'] == 'Drawer matches'
+    assert checks['Your daily review access'] == checks['Your count review access'] == 'Granted'
+    assert checks['Receiving accounts'] == 'Five destinations match'
+    assert current(c)['reception_checks'] == {'Browser list':'Listed', 'Daily access':'Named identity matches',
+                                               'Counts':'Count assignment matches'}
+    monkeypatch.delenv('ACCOUNTING_RECEPTION_PAYMENT_REPORTED_DESTINATIONS_JSON')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_DAILY_REVIEWER_IDS_JSON', '["2"]')
+    monkeypatch.setenv('ACCOUNTING_RECEPTION_BROWSER_USER_IDS', '12')
+    custody['staff']['11']['staff_id'] = '102'
+    monkeypatch.setenv('ACCOUNTING_CASH_CUSTODY_SCOPE_JSON', json.dumps(custody))
+    result = c.get(P+'/readiness', headers=h(1)).json()
+    assert result['drafts'][0]['online_link'] == 'Named link matches'
+    assert result['reception_setup']['Receiving accounts'] == 'Five labelled destinations missing'
+    assert 'missing' in result['reception_setup']['Your daily review access']
+    assert result['drafts'][0]['reception_checks']['Browser list'] == 'Named login missing'
+    assert result['drafts'][0]['reception_checks']['Counts'] == 'Check named count access'
+    assert db.query(AuditEvent).filter_by(action=ACTION).count() == 1

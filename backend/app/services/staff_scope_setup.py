@@ -68,7 +68,7 @@ def profile_match(ref,profile):
     allowed=PROFILES[profile]['departments']
     return bool(depts) and (all(d in allowed for d in depts) if profile=='reception' else any(d in allowed for d in depts))
 
-def account_readiness(db):
+def account_readiness(db, *, diagnostics=False):
     reviews,_=accounts.decisions(db)
     results={}
     for ident,(event,detail) in reviews.items():
@@ -83,6 +83,8 @@ def account_readiness(db):
         ready=compatible and (key in ONLINE or (row.requires_daily_reconciliation and row.requires_physical_count))
         results[key]={'id':row.id,'code':row.code,'name':row.name,'type':row.account_type,'ready':bool(ready),
                       'status':'Verified active mapping' if ready else 'Opening, activation or count settings still required'}
+        if diagnostics and compatible and not ready:
+            results[key]['count_settings_missing'] = True
     return results
 
 def drafts(db):
@@ -147,6 +149,7 @@ def _current_checks(db, saved, groups, bare):
     for item in saved:
         uid, sid = item['local_user_id'], item['canonical_staff_id']
         problem = _identity_status(item, local.get(uid), groups.get(sid), bare.get(uid))
+        item['identity_ready'] = problem is None
         item['current_identity'] = problem or 'Matches Accounting and imported Staff record'
         if not item.get('online_receipts'):
             continue
@@ -175,7 +178,7 @@ def readiness(db,user):
     saved,linked,canonical_linked=drafts(db)
     groups=reference_groups(db)
     actual=canonical(db,groups)
-    maps=account_readiness(db)
+    maps=account_readiness(db, diagnostics=True)
     active=users(db)
     bare={r.id:no_generic_roles(db,r.id) for r in active}
     _current_checks(db,saved,groups,bare)
