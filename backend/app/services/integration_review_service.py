@@ -154,6 +154,15 @@ def validate_review_payload(db: Session, payload: IntegrationReviewCreate | dict
             errors.append('Payable adjustments require proposed_links.supplier_name.')
         if not str(links.get('purchase_order_id') or '').strip():
             errors.append('Payable adjustments require proposed_links.purchase_order_id.')
+    if (source_app == 'staff' and source_entity_type == 'Payroll Run'
+            and _staff_is_paid_adjustment(_staff_payroll_run(data.get('payload') or {}))):
+        if effect != 'reference_only' or amount != 0 or account_id or journal:
+            errors.append('Paid payroll adjustment must be zero-value reference evidence; never post full net pay again.')
+        # A full revised payroll is not proof of the difference actually paid.
+        # Keep the adjustment pending manual reconciliation, including legacy
+        # events that used a payable/cash-out effect.
+        errors.append('Paid payroll adjustment requires manual difference reconciliation against the original payment.')
+
     if effect in REFERENCE_EFFECTS:
         if not str(links.get('target_type') or '').strip() or not str(links.get('target_id') or '').strip():
             errors.append('Reference and folio effects require proposed_links.target_type and target_id.')
@@ -389,14 +398,27 @@ def _staff_payroll_approval_has_paid_partner(db: Session, row: IntegrationReview
     ).first() is not None
 
 
-def _staff_payroll_revision_of(row: IntegrationReviewItem) -> int | None:
-    if row.source_app != 'staff' or not str(row.source_event_id or '').endswith(':Paid'):
-        return None
-    payload = _loads(row.payload_json)
+def _staff_payroll_run(payload: dict) -> dict:
     run = payload.get('run') if isinstance(payload, dict) else None
     if not isinstance(run, dict):
         nested = payload.get('payload') if isinstance(payload, dict) else None
         run = nested.get('run') if isinstance(nested, dict) else None
+    return run if isinstance(run, dict) else {}
+
+
+def _staff_is_paid_adjustment(run: dict) -> bool:
+    return str(run.get('revision_treatment') or '').strip().lower() == 'adjust_paid'
+
+
+def _staff_payroll_revision_of(row: IntegrationReviewItem) -> int | None:
+    if row.source_app != 'staff' or not str(row.source_event_id or '').endswith(':Paid'):
+        return None
+    run = _staff_payroll_run(_loads(row.payload_json))
+    # A difference-only adjustment is not a replacement payment. A reference
+    # carries evidence, never authority to suppress an earlier real cash-out.
+    # Hold legacy malformed cash-out adjustments as well (see validation).
+    if getattr(row, 'financial_effect', None) == 'reference_only' or _staff_is_paid_adjustment(run):
+        return None
     try:
         revision_of = int((run or {}).get('revision_of_run_id') or 0)
     except (TypeError, ValueError):
@@ -684,7 +706,7 @@ def get_item(db: Session, item_id: int):
     return row
 
 
-def _locked_item(db: Session, item_id: int):
+def _locked_item(db: Session, item_id: int, *, strict_accept=False):
     row = (
         db.query(IntegrationReviewItem)
         .filter(IntegrationReviewItem.id == int(item_id))
@@ -695,7 +717,8 @@ def _locked_item(db: Session, item_id: int):
     if not row:
         raise ValueError('Review item not found.')
     if row.source_entity_type == register.KIND or (row.idempotency_key or '').startswith(register.UUID_PREFIX):
-        register.guard_review(row)
+        if not (strict_accept and row.source_app == "pos" and row.source_entity_type == register.KIND):
+            register.guard_review(row)
     return row
 
 
@@ -750,10 +773,12 @@ def _current_validation(db: Session, row: IntegrationReviewItem, *, selected_acc
 
 
 def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None, *, reviewer=None):
-    row = _locked_item(db, item_id)
+    row = _locked_item(db, item_id, strict_accept=True)
     if row.source_entity_type == MANUAL_POSTING_KIND:
         raise ValueError('Manual posting assertion remains unverified until authoritative provider evidence is reconciled.')
     if row.status == 'accepted':
+        if row.source_entity_type == register.KIND and register.is_strict(row):
+            raise ValueError('This register close already has its recorded independent decision.')
         return _serialize(row,db if is_delivery_row(row) else None)
     if row.status != 'ready_for_review':
         raise ValueError('Only validated items ready for review can be accepted.')

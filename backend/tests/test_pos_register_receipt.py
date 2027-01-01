@@ -246,3 +246,69 @@ def test_independence_contract_only():
     for staff in [701, None, True, '702', 0]:
         with pytest.raises(ValueError):
             require_independent_staff(701, staff)
+
+
+def test_strict_owner_independent_acceptance(ctx, monkeypatch):
+    db, state, client = ctx
+    monkeypatch.setenv('ACCOUNTING_POS_REGISTER_CLOSE_V2_ENABLED', 'true')
+    closer = import_closer(db)
+    other = import_closer(db, 'FX2', '702')
+    first = client.post(V2, json=STRICT)
+    assert first.status_code == 200, first.text
+    original = first.json()
+    accept = f"/api/integration-review/{original['id']}/accept"
+    state['actor'] = 2
+    monkeypatch.setenv('ACCOUNTING_POS_REGISTER_CLOSE_REVIEW_ENABLED', 'true')
+    mapping = dict(user_id=2, username='fixture-2', staff_id=702, reference_id=other.id,
+                   employee_code='FX2', drawer_ids=[42])
+    def config(value):
+        monkeypatch.setenv('ACCOUNTING_POS_REGISTER_CLOSE_REVIEWERS_JSON', json.dumps(value))
+    for wrong in ([], [dict(mapping, username='fixture-3')], [dict(mapping, drawer_ids=[43])],
+                  [dict(mapping, reference_id=999)], [dict(mapping, employee_code='wrong')],
+                  [dict(mapping, staff_id=701, reference_id=closer.id, employee_code='FX1')],
+                  [mapping, mapping]):
+        config(wrong)
+        assert client.post(accept, json={'transaction_date': DAY}).status_code == 400
+    config([mapping])
+    other.active = False
+    db.commit()
+    assert client.post(accept, json={'transaction_date': DAY}).status_code == 400
+    other.active = True
+    db.commit()
+    for payload in ({'transaction_date': '2026-10-09'}, {'transaction_date': DAY, 'account_id': 43},
+                    {'transaction_date': DAY, 'actual_amount_paid': 25.5}):
+        assert client.post(accept, json=payload).status_code == 400
+    # A same-app admin isn't the scoped owner and cannot accept.
+    state['actor'] = 4
+    assert client.post(accept, json={'transaction_date': DAY}).status_code == 400
+    state['actor'] = 2
+    intake = db.query(AuditEvent).filter_by(action='intake_validated').one()
+    saved = intake.after_json
+    intake.after_json = '{}'
+    db.commit()
+    assert client.post(accept, json={'transaction_date': DAY}).status_code == 400
+    intake.after_json = saved
+    db.commit()
+    response = client.post(accept, json={'transaction_date': DAY})
+    assert response.status_code == 200, response.text
+    assert 'close_identity' not in response.json()['payload']
+    assert client.post(accept, json={'transaction_date': DAY}).status_code == 400
+    state['actor'] = 1
+    reviewed = client.post(V2, json=STRICT)
+    assert reviewed.status_code == 200, reviewed.text
+    proof = reviewed.json()['register_close_receipt']
+    assert proof['independent_review'] == 'verified' and proof['reviewer_staff_id'] == 702
+    assert proof['owner_review_recorded'] is True and proof['cash_posting'] == 'unverified'
+    # Historical review witness remains immutable when the reviewer retires.
+    other.active = False
+    db.get(User, 2).role = 'staff'
+    db.commit()
+    config([])
+    assert client.post(V2, json=STRICT).json() == reviewed.json()
+    assert db.query(AuditEvent).filter_by(action='accepted').count() == 1
+    assert all(db.query(model).count() == 0 for model in (MoneyTransaction, CashReconciliation, JournalEntry))
+    # A damaged audit cannot manufacture verified acknowledgement.
+    audit = db.query(AuditEvent).filter_by(action='accepted').one()
+    audit.after_json = '{}'
+    db.commit()
+    assert client.post(V2, json=STRICT).json()['register_close_receipt']['independent_review'] == 'unavailable'

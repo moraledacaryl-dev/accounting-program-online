@@ -269,3 +269,25 @@ def test_delivery_evidence_pending_age_uses_only_actual_receipt_timestamps():
     assert sources['staff']['pending_over_7d'] == 1
     assert sources['inventory']['oldest_pending_at'] is None
     assert sources['inventory']['pending_over_7d'] == 0
+
+@pytest.mark.parametrize('effect', ['reference_only', 'cash_out', 'payable'])
+def test_difference_only_paid_adjustment_does_not_supersede_original(effect):
+    original = _review_row('4', 'payroll-run:4:Paid', {'run': {'id': 4}})
+    adjustment = _review_row('5', 'payroll-run:5:Paid', {'payload': {'run': {
+        'id': 5, 'revision_of_run_id': 4, 'revision_treatment': 'adjust_paid',
+    }}})
+    adjustment.financial_effect = effect
+    assert _staff_payroll_revision_of(adjustment) is None
+    assert _staff_payroll_superseded_paid_ids([original, adjustment]) == set()
+
+@pytest.mark.parametrize('effect,amount', [('reference_only',0),('cash_out',850),('payable',850)])
+def test_adjustment_remains_manual_difference_review_even_with_typed_reference(effect,amount):
+    payload = _payload(source_app='staff', source_entity_type='Payroll Run',
+        source_event_id='payroll-run:5:Paid', source_entity_id='5',
+        financial_effect=effect, amount=amount, proposed_journal=None,
+        proposed_links={'target_type':'staff_payroll_run','target_id':'4','supplier_name':'Employees'},
+        payload={'run': {'id':5,'revision_of_run_id':4,'revision_treatment':'adjust_paid'}})
+    result = validate_review_payload(MagicMock(), payload)
+    assert not result['valid']
+    assert any('manual difference reconciliation' in error for error in result['errors'])
+    assert any('never post full net pay' in error for error in result['errors']) == (effect!='reference_only')
