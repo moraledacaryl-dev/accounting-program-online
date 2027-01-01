@@ -1689,6 +1689,14 @@ def list_transfers(
     return [_serialize_transfer(row) for row in rows]
 
 
+def _ensure_transfer_history_unlocked(db: Session, row: AccountTransfer, *, action: str) -> None:
+    # A noncompensating mutation may erase or rewrite both the business date
+    # and a separately recorded posting date. Neither may belong to a locked
+    # period, even when the requested replacement date is open.
+    for day in {row.transfer_date, row.posted_at}:
+        ensure_date_unlocked(db, day, scope='bir', action=action)
+
+
 def update_transfer(db: Session, transfer_id: int, payload: AccountTransferUpdate, username: str | None = None):
     row = db.get(AccountTransfer, int(transfer_id))
     if not row:
@@ -1706,6 +1714,7 @@ def update_transfer(db: Session, transfer_id: int, payload: AccountTransferUpdat
     _require_active_account(locked[to_id])
     _ensure_cash_day_open(db, row.from_account_id, row.transfer_date, action='edit this transfer')
     _ensure_cash_day_open(db, row.to_account_id, row.transfer_date, action='edit this transfer')
+    _ensure_transfer_history_unlocked(db, row, action='edit this transfer')
     old_posting = _is_posting_status(row.status)
     old_amount = float(row.amount or 0)
     old_from = db.get(FinancialAccount, int(row.from_account_id))
@@ -1787,6 +1796,9 @@ def approve_transfer(db: Session, transfer_id: int, payload: CashflowActionPaylo
 
     _ensure_cash_day_open(db, row.from_account_id, row.transfer_date, action='approve this transfer')
     _ensure_cash_day_open(db, row.to_account_id, row.transfer_date, action='approve this transfer')
+    _ensure_transfer_history_unlocked(db, row, action='approve this transfer')
+    posting_date = _safe_date(payload.action_date or row.transfer_date)
+    ensure_date_unlocked(db, posting_date, scope='bir', action='approve transfer in locked period')
     if not _is_posting_status(row.status):
         locked = _lock_financial_accounts(db, [row.from_account_id, row.to_account_id])
         from_account = locked[row.from_account_id]
@@ -1805,7 +1817,7 @@ def approve_transfer(db: Session, transfer_id: int, payload: CashflowActionPaylo
 
     row.status = 'approved'
     row.approved_by = username or row.approved_by
-    row.posted_at = _safe_date(payload.action_date or row.transfer_date)
+    row.posted_at = posting_date
     if payload.reason:
         row.notes = f"{row.notes or ''}\nApproved: {payload.reason}".strip()
     db.add(row)
@@ -1830,6 +1842,7 @@ def cancel_transfer(db: Session, transfer_id: int, payload: CashflowActionPayloa
 
     _ensure_cash_day_open(db, row.from_account_id, row.transfer_date, action='cancel this transfer')
     _ensure_cash_day_open(db, row.to_account_id, row.transfer_date, action='cancel this transfer')
+    _ensure_transfer_history_unlocked(db, row, action='cancel this transfer')
     if _is_posting_status(row.status):
         from_account = db.get(FinancialAccount, int(row.from_account_id))
         to_account = db.get(FinancialAccount, int(row.to_account_id))
@@ -1876,6 +1889,10 @@ def reverse_transfer(db: Session, transfer_id: int, payload: CashflowActionPaylo
     _ensure_cash_day_open(db, row.from_account_id, reverse_date, action='post its reversal')
     _ensure_cash_day_open(db, row.to_account_id, reverse_date, action='post its reversal')
     ensure_date_unlocked(db, reverse_date, scope='bir', action='reverse transfer in locked period')
+    # An unposted transfer has no balance effect to offset: reversing it only
+    # changes the original record and cannot be used to rewrite locked history.
+    if not _is_posting_status(row.status):
+        _ensure_transfer_history_unlocked(db, row, action='reverse this unposted transfer')
 
     reversal = None
     if _is_posting_status(row.status):
@@ -1945,6 +1962,7 @@ def delete_transfer(db: Session, transfer_id: int):
         raise ValueError('Reversed transfer cannot be deleted.')
     _ensure_cash_day_open(db, row.from_account_id, row.transfer_date, action='delete this transfer')
     _ensure_cash_day_open(db, row.to_account_id, row.transfer_date, action='delete this transfer')
+    _ensure_transfer_history_unlocked(db, row, action='delete this transfer')
     db.delete(row)
     db.commit()
     return {'ok': True}
