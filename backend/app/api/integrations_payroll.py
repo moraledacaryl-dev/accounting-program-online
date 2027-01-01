@@ -6,12 +6,14 @@ from hmac import compare_digest
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_permissions
+from app.api.deps import require_permissions, require_roles
+from app.services.auth_service import is_integration_username
 from app.core.settings import looks_like_placeholder_secret, settings
 from app.db.database import get_db
 from app.models.entities import ExternalEmployeeReference, IntegrationReceipt
@@ -489,3 +491,62 @@ async def post_receipt(
     user=Depends(require_permissions('integrations.manage')),
 ):
     raise HTTPException(status_code=410, detail='Historical payroll receipt only. Use Review Inbox for current Staff & Payroll financial events.')
+
+
+class StaffComparison(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    source_staff_id: int = Field(gt=0, le=2**63 - 1)
+    reference_id: int = Field(gt=0, le=2**31 - 1)
+    receipt_id: int = Field(gt=0, le=2**31 - 1)
+    source_revision: int = Field(gt=0, le=2**63 - 1)
+    active: bool
+    digest: str = Field(pattern='^[a-f0-9]{64}$')
+
+
+@router.post('/employee-baseline/preflight')
+def compare_staff_snapshot(probe: StaffComparison, response: Response, db: Session = Depends(get_db),
+                           user=Depends(require_roles('owner'))):
+    """A matching owner-supplied digest cannot authenticate the latest Staff revision."""
+    if not settings.staff_baseline_preflight:
+        raise HTTPException(404, 'Unavailable')
+    if is_integration_username(user.username):
+        raise HTTPException(403, 'Direct owner session required')
+    response.headers['Cache-Control'] = 'no-store'
+    hold = HTTPException(409, 'Review legacy identity and source evidence')
+    source_id = str(probe.source_staff_id)
+    # One statement. Multiple references or multiple individual receipts need manual review.
+    matches = db.query(ExternalEmployeeReference, IntegrationReceipt).join(
+        IntegrationReceipt, IntegrationReceipt.external_source == ExternalEmployeeReference.external_source
+    ).filter(
+        ExternalEmployeeReference.external_source == EXTERNAL_SOURCE,
+        ExternalEmployeeReference.source_staff_id == source_id,
+        IntegrationReceipt.event_type == 'employee.sync',
+        IntegrationReceipt.source_record_type == 'Employee',
+        IntegrationReceipt.source_record_id == source_id,
+    ).limit(2).all()
+    if len(matches) != 1:
+        raise hold
+    ref, receipt = matches[0]
+    if (ref.id != probe.reference_id or ref.source_revision is not None or ref.active != probe.active
+            or receipt.id != probe.receipt_id or receipt.status not in {'For Review', 'Ready to Post', 'Posted'}):
+        raise hold
+    try:
+        saved = json.loads(receipt.payload_json)
+        validate_event(saved, {'employee.sync'})
+        rows = _body(saved)['employees']
+        if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+                or receipt.external_id != saved['external_id'] or not _employee_version(saved, rows)):
+            raise hold
+    except (AttributeError, TypeError, KeyError, ValueError, HTTPException):
+        raise hold from None
+    row = rows[0]
+    if (set(row) != SAFE_EMPLOYEE_FIELDS - {'source_revision'} or type(row['source_staff_id']) is not int
+            or type(row['active']) is not bool or row['employee_code'] != ref.employee_code
+            or not row['display_name'] or any(getattr(ref, k) != v for k, v in _reference_values(row).items())):
+        raise hold
+    context = probe.model_dump(include={'source_staff_id', 'reference_id', 'receipt_id'})
+    snapshot = dict(row, source_revision=probe.source_revision)
+    evidence = json.dumps(['staff-baseline-v1', context, snapshot], sort_keys=True, separators=(',', ':'))
+    if not compare_digest(probe.digest, hashlib.sha256(evidence.encode()).hexdigest()):
+        raise hold
+    return {'comparison': 'fields_match', 'freshness': 'unverified', 'binding': 'held'}
