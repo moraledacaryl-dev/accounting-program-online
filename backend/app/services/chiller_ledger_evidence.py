@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.entities import FinancialAccount, IntegrationReviewItem, JournalEntry, MoneyTransaction
 from app.services.integration_linkage_audit_service import _journal_integrity
+from app.services.reception_payment_observation import _normalized_column, _normalized_ref
 
 ZONE = ZoneInfo('Asia/Manila')
 PREFIX = 'pos:cashflow_transaction:'
@@ -222,8 +223,14 @@ def _verify_one(db, candidate, receipt, scope, day, expected_sources, now):
     # Never certify an exact source twice (direct ERP, copied review reference,
     # copied original receipt or reversal). This deliberately holds ambiguous
     # raw references rather than making an amount-based assumption.
+    # Hold the same conventional case/separator aliases used by Accounting's
+    # receipt evidence instead of certifying differently formatted copies.
+    # Aliases are conflicts, never an alternate way to match a receipt.
+    raw_normalized = _normalized_ref(raw_ref)
+    _require(raw_normalized)
     _require(not db.scalars(select(MoneyTransaction.id).where(MoneyTransaction.id != txid, or_(
         MoneyTransaction.reference_no.in_([canonical, raw_ref]),
+        _normalized_column(MoneyTransaction.reference_no).in_([_normalized_ref(canonical), raw_normalized]),
         MoneyTransaction.reversed_from_id == txid,
         (MoneyTransaction.external_source == 'dedicated_pos_cloud') &
         ((MoneyTransaction.external_id == ext) |
@@ -237,13 +244,16 @@ def _verify_one(db, candidate, receipt, scope, day, expected_sources, now):
         IntegrationReviewItem.source_entity_type == 'cashflow_transaction',
         IntegrationReviewItem.id != row.id,
         or_(IntegrationReviewItem.source_entity_id == str(ident),
-            IntegrationReviewItem.correlation_id == raw_ref)
+            IntegrationReviewItem.correlation_id == raw_ref,
+            _normalized_column(IntegrationReviewItem.correlation_id) == raw_normalized)
     ).limit(MAX + 1)).all()
     _require(len(twins) <= MAX)
     for twin in twins:
         other = _raw(twin.payload_json)
         _require(not (other.get('linked_record_type') == link and other.get('linked_record_id') == ident)
-                 and not (other.get('reference_no') == raw_ref and twin.source_event_id not in expected_sources))
+                 and not (twin.source_event_id not in expected_sources and
+                          (other.get('reference_no') == raw_ref or
+                           _normalized_ref(other.get('reference_no')) == raw_normalized)))
     # Online review acceptance writes an independently posted balancing journal.
     # Cash drawer rows may have none, as the actual receiver does not mandate it.
     journal_id = row.accepted_journal_entry_id
