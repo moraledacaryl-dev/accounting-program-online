@@ -75,44 +75,65 @@ def _journal(amount: Decimal, debit_account, credit_account, description: str, m
 
 
 
+def _recorded_stock_value(line: dict) -> tuple[Decimal, Decimal]:
+    """Require a complete signed movement valuation, never a partial estimate."""
+    try:
+        quantity = Decimal(str(line['quantity']))
+        unit_cost = Decimal(str(line['unit_cost']))
+        delta = Decimal(str(line['book_value_delta']))
+        if not all(value.is_finite() for value in (quantity, unit_cost, delta)):
+            raise ValueError()
+        # Zero cost is not proof of a reviewed valuation; the source currently
+        # does not distinguish confirmed free stock from an unpriced movement.
+        if quantity == 0 or unit_cost <= 0 or delta == 0 or (quantity > 0) != (delta > 0):
+            raise ValueError()
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        raise ValueError(
+            'Inventory stock valuation is incomplete or inconsistent; review the original stock document.'
+        ) from None
+    return quantity, delta
+
+
 def _normalize_stock_adjustment(db: Session, payload: IntegrationReviewCreate, data: dict) -> IntegrationReviewCreate:
     document_type = str(data.get('document_type') or '').strip().lower()
     if document_type not in {'waste', 'damage', 'count_adjustment', 'adjustment', 'transfer_receipt'}:
         return payload
 
-    lines = data.get('lines') if isinstance(data.get('lines'), list) else []
+    lines = data.get('lines')
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+        raise ValueError('Inventory stock valuation requires complete movement lines.')
     if document_type == 'transfer_receipt':
-        lines = [line for line in lines if isinstance(line, dict) and str(line.get('reason') or '').startswith('transfer variance:')]
+        lines = [line for line in lines if str(line.get('reason') or '').startswith('transfer variance:')]
         if not lines:
             return payload
-    if document_type == 'adjustment':
-        ambiguous = [line for line in lines if isinstance(line, dict) and str(line.get('reason') or '').strip().lower() == 'other']
-        if ambiguous:
-            raise ValueError('Inventory adjustment reason "other" requires explicit accounting disposition before posting.')
-        opening_lines = [line for line in lines if isinstance(line, dict) and str(line.get('reason') or '').strip().lower() == 'opening_balance']
-        operating_lines = [line for line in lines if not (isinstance(line, dict) and str(line.get('reason') or '').strip().lower() == 'opening_balance')]
-    else:
-        opening_lines = []
-        operating_lines = lines
+    if document_type == 'adjustment' and any(
+            str(line.get('reason') or '').strip().lower() == 'other' for line in lines):
+        raise ValueError('Inventory adjustment reason "other" requires explicit accounting disposition before posting.')
 
-    opening_value = sum(
-        ((_money(line.get('quantity')) * _money(line.get('unit_cost'))) for line in opening_lines
-         if _money(line.get('quantity')) > 0),
-        Decimal('0'),
-    ).quantize(Decimal('0.01'))
-    if any(_money(line.get('quantity')) < 0 for line in opening_lines):
-        raise ValueError('Inventory opening balance cannot reduce stock; use a correction or count variance reason.')
-
-    losses = sum(
-        (abs(_money(line.get('quantity')) * _money(line.get('unit_cost'))) for line in operating_lines
-         if isinstance(line, dict) and _money(line.get('quantity')) < 0),
-        Decimal('0'),
-    ).quantize(Decimal('0.01'))
-    gains = sum(
-        ((_money(line.get('quantity')) * _money(line.get('unit_cost'))) for line in operating_lines
-         if isinstance(line, dict) and _money(line.get('quantity')) > 0),
-        Decimal('0'),
-    ).quantize(Decimal('0.01'))
+    # Inventory records the actual change in book value after applying its
+    # stock precision and weighted-average valuation. Quantity times unit cost
+    # can differ, especially when negative stock becomes positive.
+    opening_value = Decimal('0')
+    losses = Decimal('0')
+    gains = Decimal('0')
+    for line in lines:
+        quantity, delta = _recorded_stock_value(line)
+        if document_type == 'adjustment' and str(line.get('reason') or '').strip().lower() == 'opening_balance':
+            if quantity < 0:
+                raise ValueError('Inventory opening balance cannot reduce stock; use a correction or count variance reason.')
+            opening_value += delta
+        elif quantity < 0:
+            losses -= delta
+        else:
+            gains += delta
+    # Round only the totals for each accounting category to cents, not each
+    # movement; preserve the exact original movement values in the evidence.
+    try:
+        opening_value = opening_value.quantize(Decimal('0.01'))
+        losses = losses.quantize(Decimal('0.01'))
+        gains = gains.quantize(Decimal('0.01'))
+    except InvalidOperation:
+        raise ValueError('Inventory stock valuation exceeds supported monetary precision.') from None
     if losses <= 0 and gains <= 0 and opening_value <= 0:
         raise ValueError('Inventory adjustment event must contain a non-zero costed stock value.')
 
@@ -152,6 +173,7 @@ def _normalize_stock_adjustment(db: Session, payload: IntegrationReviewCreate, d
             'loss_value': float(losses),
             'gain_value': float(gains),
             'opening_balance_value': float(opening_value),
+            'valuation_basis': 'recorded_book_value_delta',
         },
     })
 

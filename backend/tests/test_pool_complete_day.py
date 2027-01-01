@@ -393,3 +393,80 @@ def test_pool_cash_holds_when_original_receipt_also_settles_a_record(ctx, monkey
     assert read().json()['cash']['submitted']['receipt_count'] == 2
     add_settlement(db, day, 'FICT-CASH-02')
     assert read().status_code == 503
+
+
+def test_parent_bank_receipts_are_separate_and_pending_until_verified(ctx, monkeypatch):
+    db, client, state, _ = ctx
+    tx, payload, closing, p = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    read = intraday_client(ctx, monkeypatch, day)
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_INTRADAY_ENABLED','true')
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_BANK_ENABLED','true')
+    state['id']=1
+    assert client.post(CASH+'/receipt/'+str(tx.id),headers=ph(1),json=payload).status_code==200
+    assert client.post(CASH+'/close',headers=ph(1),json=closing).status_code==200
+    state['id']=11
+    # The pool already has a confirmed 3-adult cash receipt; report a separate
+    # bank transfer, not a GCash receipt and not a second cash entry.
+    bank = dict(p, method='bank_transfer', amount='250.00',
+                online_reference='FICT-BANK-CLOSE-1', issuer_receipt_no='FICT-BANK-RECEIPT',
+                reported_destination_key='owner_bpi')
+    submitted = client.post(E+'/submit', headers=eh(11), json=bank)
+    assert submitted.status_code == 200, submitted.text
+    expected = dict(receipt_count=1, centavos=25000, adults=1, children=1)
+    first = read()
+    assert first.status_code == 200, first.text
+    assert first.json()['bank'] == dict(submitted=expected, verified=None)
+    assert first.json()['gcash'] == dict(submitted=None, verified=None)
+    assert first.json()['cash']['submitted']==first.json()['cash']['verified']==dict(receipt_count=1,centavos=45000,adults=3,children=0)
+    print('BANK_WIRE:' + json.dumps({'stage':'pending','payload':first.json()}))
+    assert 'FICT-BANK' not in first.text and 'owner_bpi' not in first.text
+    credit = MoneyTransaction(direction='in', financial_account_id=503, amount=250,
+                              module='other_income', category='Fictional Pool Online',
+                              subcategory='Admissions', level3_item='Pool Online', transaction_date=day,
+                              payment_method='bank_transfer', reference_no='FICT-BANK-CLOSE-1',
+                              status='posted', posted_at=day)
+    db.add(credit);db.commit()
+    # An exact posted bank line is not itself an independent receipt link.
+    assert read().status_code == 503
+    state['id']=1
+    review={'expected_revision':1,'action':'link_existing','reason':'Independent fictional original bank credit verified',
+       'credit_date':day,'credit_amount':'250.00','credit_reference':'FICT-BANK-CLOSE-1','receiving_account_id':503,
+       'existing_transaction_id':credit.id,'pool_verified_adults':1,'pool_verified_children':1,
+       'pool_original_receipt_no':'FICT-BANK-RECEIPT','pool_first_entry_at':payload['first_entry_at'],
+       'pool_receipt_photo_mime':'image/png','pool_receipt_photo_base64':base64.b64encode(b'\x89PNG\r\n\x1a\nfictional-bank-receipt').decode()}
+    reviewed=client.post(E+'/owner/'+str(submitted.json()['id'])+'/review', headers=eh(1), json=review)
+    assert reviewed.status_code==200,reviewed.text
+    ready=read()
+    assert ready.json()['bank'] == dict(submitted=expected,verified=expected)
+    print('BANK_WIRE:' + json.dumps({'stage':'linked','payload':ready.json()}))
+    totals={'cash':dict(receipt_count=1,adults=3,children=0,centavos=45000),
+            'gcash':dict(receipt_count=0,adults=0,children=0,centavos=0),
+            'bank_transfer':expected}
+    cert={'business_date':day,'selected_transaction_ids':[tx.id,credit.id],'totals':totals,'no_adjustments':True,
+          'registry_note':'Complete original fictional bank and cash register inspected independently',
+          'register_mime':'application/pdf','register_base64':base64.b64encode(b'%PDF-1.4\nfictional-bank-complete-register').decode(),
+          'request_key':'eeeeeeee-0000-4000-8000-000000000005'}
+    saved=client.post(C+'/certify',headers=rh(1),json=cert)
+    assert saved.status_code==200,saved.text
+    final=read()
+    assert final.status_code==200 and final.json()['coverage']=='complete_pool_receipt_evidence',final.text
+    assert final.json()['bank']==dict(centavos=25000,adults=1,children=1)
+    assert final.json()['gcash']==dict(centavos=0,adults=0,children=0)
+    print('BANK_WIRE:' + json.dumps({'stage':'complete','payload':final.json()}))
+    receipt_key='Fict-ReceiptKey-Kd69BZ5rVLq7HwAT38'
+    monkeypatch.setenv('ACCOUNTING_POOL_COMPLETE_EXPORT_ENABLED','true')
+    monkeypatch.setenv('ACCOUNTING_POOL_RECEIPTS_KEY',receipt_key)
+    monkeypatch.setenv('ACCOUNTING_POOL_RECEIPTS_STABLE_MAPPING_ENABLED','true')
+    source=TestClient(app,client=('127.0.0.1',12345)).get(
+        '/api/integrations/reception/pool-receipts/'+day,headers={'X-Pool-Receipts-Key':receipt_key})
+    assert source.status_code==200,source.text
+    print('BANK_WIRE:' + json.dumps({'stage':'owner_receipts','payload':source.json()}))
+    assert db.query(MoneyTransaction).count()==2
+    monkeypatch.delenv('ACCOUNTING_PARENT_POOL_BANK_ENABLED')
+    assert 'bank' not in read().json()
+    monkeypatch.setenv('ACCOUNTING_PARENT_POOL_BANK_ENABLED','true')
+    credit.is_reversed=True;db.commit()
+    held=read()
+    assert held.status_code==503 and 'centavos' not in held.text
+    print('BANK_WIRE:' + json.dumps({'stage':'held','payload':held.json()}))

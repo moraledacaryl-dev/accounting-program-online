@@ -13,7 +13,7 @@ from app.db.database import get_db
 from app.models.entities import User
 from app.schemas.integration_review import IntegrationReviewCreate
 from app.services.integration_review_service import create_review_item
-from app.services import pos_manual_room_posting_assertion
+from app.services import pos_manual_room_posting_assertion, pos_register_receipt
 
 router = APIRouter()
 
@@ -60,6 +60,8 @@ def _create_review(
     amount: float = 0,
     account_id: int | None = None,
     links: dict[str, Any] | None = None,
+    register_sender=None,
+    close_key=None,
 ):
     source_event_id = _event_id(kind, payload)
     source_id = payload.get('linked_record_id') or payload.get('source_id') or payload.get('external_id') or payload.get('order_no')
@@ -76,9 +78,15 @@ def _create_review(
         proposed_links=links or {},
         payload=payload,
         correlation_id=str(payload.get('order_no') or payload.get('reference_no') or source_event_id),
-        idempotency_key=source_event_id,
+        idempotency_key=close_key or source_event_id,
     )
     try:
+        if register_sender is not None:
+            result = create_review_item(db, review, register_sender=register_sender)
+            receipt = pos_register_receipt.receipt(db, result)
+            if close_key and receipt.get('version') != 2:
+                raise ValueError('Original POS close binding unavailable. Review the intake evidence.')
+            return {**result, 'register_close_receipt': receipt}
         return create_review_item(db, review)
     except ValueError as exc:
         db.rollback()
@@ -249,13 +257,38 @@ def reconciliation(
     db: Session = Depends(get_db),
     _user: User = Depends(require_pos_integration_user),
 ):
+    if 'close_identity' in payload:
+        raise HTTPException(400, 'Use versioned register close intake.')
+    return _reconciliation(db, _user, payload)
+
+
+@router.post('/reconciliation/v2')
+def reconciliation_v2(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _user: User = Depends(require_pos_integration_user),
+):
+    try:
+        key = pos_register_receipt.strict_key(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _reconciliation(db, _user, payload, key)
+
+
+def _reconciliation(db, _user, payload, key=None):
+    try:
+        proof = pos_register_receipt.document(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     target_id = f"{payload.get('reconciliation_date') or ''}:{payload.get('shift_name') or ''}"
     return _create_review(
         db,
         kind='register_reconciliation',
+        register_sender=_user,
+        close_key=key,
         payload=payload,
         effect='reference_only',
-        amount=_amount(payload, 'actual_counted'),
+        amount=proof['cents'] / 100,
         account_id=payload.get('financial_account_id'),
         links={
             'target_type': 'pos_register_reconciliation',
