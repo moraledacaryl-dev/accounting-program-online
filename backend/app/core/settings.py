@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     integration_username: str = 'pos_integration'
     integration_password: str = 'pos1234'
     integration_secret: str = 'pos-integration-secret'
+    staff_baseline_preflight: bool = False
     integration_api_key: str = ''
     # Dedicated server-to-server credential: staff-purchase intake only.
     accounting_staff_purchase_key: str = ''

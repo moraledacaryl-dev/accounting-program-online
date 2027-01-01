@@ -181,3 +181,62 @@ def test_partial_revision_evidence_is_atomic(receiver, value):
     del batch['payload']['employees'][1]['source_revision']
     assert send(batch).status_code == 422
     assert db.query(Ref).count() == db.query(IntegrationReceipt).count() == 0
+
+
+@pytest.fixture
+def comparison(receiver, monkeypatch):
+    from app.models.auth_security import RevokedAccessToken
+    from app.models.entities import User
+    from app.services.auth_service import create_access_token
+
+    client, send, db = receiver
+    Base.metadata.create_all(db.get_bind(), tables=[User.__table__, RevokedAccessToken.__table__])
+    monkeypatch.setattr(settings, 'staff_baseline_preflight', True)
+    monkeypatch.setattr(settings, 'secret_key', secrets.token_hex(32))
+    for role in ('owner', 'admin'):
+        db.add(User(username=role, role=role, hashed_password='unused'))
+    db.commit()
+    assert send(event(1, employee(21, True))).status_code == 200
+    # Exact Staff BaselineTests.test_snapshot_only owner response.
+    probe = dict(source_staff_id=21, reference_id=1, receipt_id=1, source_revision=1, active=True,
+                 digest='2155d762383f368371023bac63eb8dbe7b204a2a7c11581fae63fc969adf4244')
+
+    def review(role='owner', **changes):
+        headers = {'Authorization': 'Bearer ' + create_access_token(role)} if role else {}
+        return client.post('/api/integrations/payroll/employee-baseline/preflight',
+                           headers=headers, json=dict(probe, **changes))
+    return review, send, db
+
+
+def test_comparison_is_not_a_grant_or_a_replay(comparison):
+    review, send, db = comparison
+    for _ in range(2):
+        result = review()
+        assert result.json() == {'comparison': 'fields_match', 'freshness': 'unverified', 'binding': 'held'}
+        assert result.headers['cache-control'] == 'no-store'
+    assert send(revised(dict(employee(21, False), source_revision=2))).status_code == 409
+    assert db.query(IntegrationReceipt).count() == 1
+    ref = db.query(Ref).one()
+    assert ref.source_revision is None and ref.active and ref.role == 'Regular'
+
+
+def test_comparison_strict_owner_and_exact_evidence(comparison, monkeypatch):
+    review, send, db = comparison
+    assert review(None).status_code == 401
+    assert review('admin').status_code == 403
+    for mismatch in (dict(active=False), dict(source_revision=2), dict(reference_id=2),
+                     dict(receipt_id=2), dict(digest='0' * 64), dict(source_staff_id=22)):
+        assert review(**mismatch).status_code == 409
+    assert review(source_revision=True).status_code == 422
+    assert send(event(2, employee(21, False))).status_code == 200
+    assert review().status_code == 409
+    monkeypatch.setattr(settings, 'staff_baseline_preflight', False)
+    assert review().status_code == 404
+
+
+def test_ambiguous_legacy_identity_is_held(comparison):
+    review, _, db = comparison
+    ref = db.query(Ref).one()
+    db.add(Ref(external_source=ref.external_source, source_staff_id='21', employee_code='OTHER'))
+    db.commit()
+    assert review().status_code == 409
