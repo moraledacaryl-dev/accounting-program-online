@@ -231,6 +231,43 @@ def _pos_evidence_replay(existing, payload):
     return _serialize(existing, close_sender=payload.source_entity_type == register.KIND)
 
 
+# Inventory's actual POS-consumption outbox emits one immutable source event
+# at revision 1. A changed cost or source must never be acknowledged as the
+# original journal, even when a sender repeats an existing idempotency key.
+_INVENTORY_COGS_EVENTS = frozenset({'inventory.pos_sale_consumed', 'inventory.pos_sale_reversed'})
+
+
+def _inventory_cogs_evidence(source_app, payload):
+    return (str(source_app).strip().lower() == 'inventory'
+            and isinstance(payload, dict)
+            and isinstance(payload.get('event_type'), str)
+            and payload['event_type'] in _INVENTORY_COGS_EVENTS)
+
+
+def _inventory_cogs_row(row):
+    return _inventory_cogs_evidence(row.source_app, _loads(row.payload_json))
+
+
+def _inventory_cogs_replay(existing, payload):
+    if (not _inventory_cogs_row(existing)
+            or not _inventory_cogs_evidence(payload.source_app, payload.payload)
+            or existing.source_entity_type != payload.source_entity_type
+            or existing.source_event_id != payload.source_event_id
+            or existing.source_revision != payload.source_revision
+            or existing.source_entity_id != payload.source_entity_id
+            or existing.financial_effect != payload.financial_effect
+            or existing.proposed_account_id != payload.proposed_account_id
+            or existing.currency != payload.currency.upper()
+            or existing.correlation_id != payload.correlation_id
+            or Decimal(str(existing.amount)) != Decimal(str(payload.amount))
+            or _loads(existing.proposed_links_json) != (payload.proposed_links or {})
+            or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
+        raise ValueError('Inventory POS cost evidence changed. Review the original stock document and journal.')
+    # Do not replace the stored journal proposal with one rederived from changed
+    # current account mappings. The original review/posted journal is authoritative.
+    return _serialize(existing)
+
+
 def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False, register_sender=None):
     close = None
     if ((payload.source_app.strip().lower() == 'pos' and payload.source_entity_type == register.KIND)
@@ -255,9 +292,12 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
     pos_evidence = source_app == 'pos' and payload.source_entity_type in {
         'cashflow_transaction', 'cash_transfer', 'order_finalized', 'order_voided', 'room_charge', MANUAL_POSTING_KIND, register.KIND,
     }
+    inventory_cogs = _inventory_cogs_evidence(source_app, payload.payload)
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
     if existing:
+        if inventory_cogs or _inventory_cogs_row(existing):
+            return _inventory_cogs_replay(existing, payload)
         if existing.source_entity_type == MANUAL_POSTING_KIND and not trusted_manual_posting_assertion:
             raise ValueError('Reserved manual posting assertion identity.')
         if pos_evidence:
@@ -274,6 +314,10 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
         IntegrationReviewItem.source_app == source_app,
         IntegrationReviewItem.source_event_id == payload.source_event_id,
     ).order_by(IntegrationReviewItem.source_revision.desc()).first()
+    if source_match and (inventory_cogs or _inventory_cogs_row(source_match)):
+        raise ValueError('Inventory POS cost source already exists; use its exact original event and key.')
+    if inventory_cogs and payload.source_revision != 1:
+        raise ValueError('Inventory POS cost source events are immutable at revision 1.')
     if source_match and int(payload.source_revision) <= int(source_match.source_revision):
         raise ValueError('source_revision must be newer than the latest received revision.')
 
@@ -300,6 +344,13 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
         db.flush()
     except IntegrityError:
         db.rollback()
+        winner = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
+        if inventory_cogs or (winner is not None and _inventory_cogs_row(winner)):
+            if winner is not None:
+                return _inventory_cogs_replay(winner, payload)
+            if db.query(IntegrationReviewItem.id).filter_by(source_app=source_app,
+                    source_event_id=payload.source_event_id, source_revision=payload.source_revision).first():
+                raise ValueError('Inventory POS cost source already exists with a different key.') from None
         if pos_evidence:
             winner = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if winner:
