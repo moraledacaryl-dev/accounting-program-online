@@ -28,7 +28,7 @@ def get_reconciliations(
     status: str | None = None,
     limit: int = Query(300, ge=1, le=1000),
 ):
-    return list_cash_reconciliations(
+    rows = list_cash_reconciliations(
         db,
         account_id=account_id,
         start_date=start_date,
@@ -36,6 +36,20 @@ def get_reconciliations(
         status=status,
         limit=limit,
     )
+    if rows and settings.integration_username and getattr(user, 'username', None) == settings.integration_username:
+        # Legacy counts have neither an immutable currency snapshot nor a POS
+        # source identifier. Never manufacture one from a shift or operator label.
+        from app.models.entities import FinancialAccount
+        ids = {row['financial_account_id'] for row in rows}
+        currencies = dict(db.query(FinancialAccount.id, FinancialAccount.currency).filter(FinancialAccount.id.in_(ids)).all())
+        for row in rows:
+            row['register_close_receipt'] = {
+                'source_event_id': None, 'pos_event_uuid': None, 'currency_at_intake': None,
+                'account_currency_now': currencies.get(row['financial_account_id']),
+                'owner_review_recorded': None, 'reviewer_staff_id': None,
+                'count_state': row['status'], 'recorded_posting_date': row['posted_at'],
+            }
+    return rows
 
 
 @router.post('/')

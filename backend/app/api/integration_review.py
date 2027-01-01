@@ -217,7 +217,7 @@ def accept(
         row=_require_delivery_access(db,user,item_id)
         if is_delivery_row(row) and event_type(loads(row.payload_json)) in {COD_PAYMENT,COD_RECEIVED,STAFF_PURCHASE} and getattr(user,'role',None) not in {'owner','admin'}:
             raise HTTPException(403,'Owner authorization is required for COD or staff-purchase accounting reconciliation.')
-        return accept_item(db, item_id, payload, getattr(user, 'username', None))
+        return accept_item(db, item_id, payload, getattr(user, 'username', None), reviewer=user)
     except ValueError as exc:
         db.rollback()
         raise HTTPException(400, str(exc)) from exc

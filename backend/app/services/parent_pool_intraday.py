@@ -90,7 +90,7 @@ def _totals(rows):
                   adults=sum(r[1] for r in rows), children=sum(r[2] for r in rows)).model_dump()
 
 
-def reports(db, day, pin):
+def reports(db, day, pin, *, include_bank=False):
     access = payment.require_payment_scope(db)
     require(online.enabled())
     ctx = cash.source_binding(db, cash.lane.config(), day)
@@ -107,6 +107,8 @@ def reports(db, day, pin):
     require(db.execute(affected.limit(1)).first() is None)
 
     buckets = {'cash': [], 'gcash': []}
+    if include_bank:
+        buckets['bank_transfer'] = []
     seen = set()
     for source in (_cash_reports(db, day, ctx), _online_reports(db, day, access, scope)):
         for method, receipt, amount, adults, children, verified in source:
@@ -120,5 +122,6 @@ def reports(db, day, pin):
             if method in buckets:
                 buckets[method].append((int(cents), adults, children, verified))
     require(any(buckets.values()))
-    return {method: {'submitted': _totals(rows), 'verified': _totals([r for r in rows if r[3]])}
+    return {('bank' if method == 'bank_transfer' else method):
+            {'submitted': _totals(rows), 'verified': _totals([r for r in rows if r[3]])}
             for method, rows in buckets.items()}

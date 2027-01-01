@@ -14,6 +14,7 @@ from app.models.entities import FinancialAccount, IntegrationReviewItem, Journal
 from app.schemas.cashflow import MoneyTransactionCreate, ReceivableCreate
 from app.schemas.integration_review import IntegrationReviewCreate, IntegrationReviewDecision
 from app.services.audit_service import record_audit
+from app.services import pos_register_receipt as register
 from app.services.bir_service import ensure_date_unlocked
 from app.services.cashflow_service import FINANCIAL_ACCOUNT_TYPES, create_money_transaction, create_receivable
 from app.services.account_mapping_service import resolve_record_accounts
@@ -153,6 +154,15 @@ def validate_review_payload(db: Session, payload: IntegrationReviewCreate | dict
             errors.append('Payable adjustments require proposed_links.supplier_name.')
         if not str(links.get('purchase_order_id') or '').strip():
             errors.append('Payable adjustments require proposed_links.purchase_order_id.')
+    if (source_app == 'staff' and source_entity_type == 'Payroll Run'
+            and _staff_is_paid_adjustment(_staff_payroll_run(data.get('payload') or {}))):
+        if effect != 'reference_only' or amount != 0 or account_id or journal:
+            errors.append('Paid payroll adjustment must be zero-value reference evidence; never post full net pay again.')
+        # A full revised payroll is not proof of the difference actually paid.
+        # Keep the adjustment pending manual reconciliation, including legacy
+        # events that used a payable/cash-out effect.
+        errors.append('Paid payroll adjustment requires manual difference reconciliation against the original payment.')
+
     if effect in REFERENCE_EFFECTS:
         if not str(links.get('target_type') or '').strip() or not str(links.get('target_id') or '').strip():
             errors.append('Reference and folio effects require proposed_links.target_type and target_id.')
@@ -165,7 +175,7 @@ def validate_review_payload(db: Session, payload: IntegrationReviewCreate | dict
     }
 
 
-def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
+def _serialize(row: IntegrationReviewItem, db: Session | None = None, *, close_sender=False) -> dict:
     result = {
         'id': row.id,
         'source_app': row.source_app,
@@ -194,12 +204,21 @@ def _serialize(row: IntegrationReviewItem, db: Session | None = None) -> dict:
         'correlation_id': row.correlation_id,
         'created_at': row.created_at.isoformat() if row.created_at else None,
     }
+    if row.source_entity_type == register.KIND and not close_sender and isinstance(result['payload'], dict):
+        result['payload'].pop('close_identity', None)
     if db is not None and is_delivery_row(row):
         result['delivery_reconciliation'] = preview_delivery(db,row)
     return result
 
 
 def _pos_evidence_replay(existing, payload):
+    if payload.source_entity_type == register.KIND:
+        if (existing.proposed_account_id != payload.proposed_account_id or existing.amount is None
+                or existing.accepted_transaction_id or existing.accepted_journal_entry_id
+                or existing.accepted_receivable_id or existing.accepted_payable_id
+                or Decimal(str(existing.amount)) != Decimal(str(payload.amount))
+                or _loads(existing.proposed_links_json) != payload.proposed_links):
+            raise ValueError('POS register close conflicts with the original receipt.')
     # Legacy POS collections use the paper/provider reference as their key.
     # Preserve those keys but never acknowledge different evidence as a retry.
     if (existing.source_app != 'pos' or existing.source_entity_type != payload.source_entity_type
@@ -209,6 +228,8 @@ def _pos_evidence_replay(existing, payload):
             or existing.financial_effect != payload.financial_effect
             or existing.currency != payload.currency
             or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
+        if payload.source_entity_type == register.KIND:
+            raise ValueError('POS register close evidence changed. Review the original count.')
         if payload.source_entity_type in {'room_charge', MANUAL_POSTING_KIND}:
             raise ValueError('POS room-charge evidence changed. Review the original record.')
         if payload.source_entity_type == 'cash_transfer':
@@ -216,10 +237,52 @@ def _pos_evidence_replay(existing, payload):
         if payload.source_entity_type != 'cashflow_transaction':
             raise ValueError('POS order or void evidence changed. Review the original record.')
         raise ValueError('POS receipt or refund evidence changed. Review the original record.')
+    return _serialize(existing, close_sender=payload.source_entity_type == register.KIND)
+
+
+# Inventory's actual POS-consumption outbox emits one immutable source event
+# at revision 1. A changed cost or source must never be acknowledged as the
+# original journal, even when a sender repeats an existing idempotency key.
+_INVENTORY_COGS_EVENTS = frozenset({'inventory.pos_sale_consumed', 'inventory.pos_sale_reversed'})
+
+
+def _inventory_cogs_evidence(source_app, payload):
+    return (str(source_app).strip().lower() == 'inventory'
+            and isinstance(payload, dict)
+            and isinstance(payload.get('event_type'), str)
+            and payload['event_type'] in _INVENTORY_COGS_EVENTS)
+
+
+def _inventory_cogs_row(row):
+    return _inventory_cogs_evidence(row.source_app, _loads(row.payload_json))
+
+
+def _inventory_cogs_replay(existing, payload):
+    if (not _inventory_cogs_row(existing)
+            or not _inventory_cogs_evidence(payload.source_app, payload.payload)
+            or existing.source_entity_type != payload.source_entity_type
+            or existing.source_event_id != payload.source_event_id
+            or existing.source_revision != payload.source_revision
+            or existing.source_entity_id != payload.source_entity_id
+            or existing.financial_effect != payload.financial_effect
+            or existing.proposed_account_id != payload.proposed_account_id
+            or existing.currency != payload.currency.upper()
+            or existing.correlation_id != payload.correlation_id
+            or Decimal(str(existing.amount)) != Decimal(str(payload.amount))
+            or _loads(existing.proposed_links_json) != (payload.proposed_links or {})
+            or json.dumps(_loads(existing.payload_json), sort_keys=True) != json.dumps(payload.payload, sort_keys=True)):
+        raise ValueError('Inventory POS cost evidence changed. Review the original stock document and journal.')
+    # Do not replace the stored journal proposal with one rederived from changed
+    # current account mappings. The original review/posted journal is authoritative.
     return _serialize(existing)
 
 
-def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False):
+def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted_manual_posting_assertion=False, register_sender=None):
+    close = None
+    if ((payload.source_app.strip().lower() == 'pos' and payload.source_entity_type == register.KIND)
+            or payload.source_event_id.startswith((register.PREFIX, register.UUID_PREFIX))
+            or (payload.idempotency_key or '').startswith((register.PREFIX, register.UUID_PREFIX))):
+        close = register.intake(db, payload, register_sender)
     manual_prefix = 'pos:' + MANUAL_POSTING_KIND + ':'
     if (payload.source_entity_type == MANUAL_POSTING_KIND
             or payload.payload.get('event_type') == MANUAL_POSTING_EVENT
@@ -236,11 +299,14 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
     validation = validate_review_payload(db, payload)
     source_app = payload.source_app.strip().lower()
     pos_evidence = source_app == 'pos' and payload.source_entity_type in {
-        'cashflow_transaction', 'cash_transfer', 'order_finalized', 'order_voided', 'room_charge', MANUAL_POSTING_KIND,
+        'cashflow_transaction', 'cash_transfer', 'order_finalized', 'order_voided', 'room_charge', MANUAL_POSTING_KIND, register.KIND,
     }
+    inventory_cogs = _inventory_cogs_evidence(source_app, payload.payload)
     key = payload.idempotency_key or f'{source_app}:{payload.source_event_id}:{payload.source_revision}'
     existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
     if existing:
+        if inventory_cogs or _inventory_cogs_row(existing):
+            return _inventory_cogs_replay(existing, payload)
         if existing.source_entity_type == MANUAL_POSTING_KIND and not trusted_manual_posting_assertion:
             raise ValueError('Reserved manual posting assertion identity.')
         if pos_evidence:
@@ -257,6 +323,10 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
         IntegrationReviewItem.source_app == source_app,
         IntegrationReviewItem.source_event_id == payload.source_event_id,
     ).order_by(IntegrationReviewItem.source_revision.desc()).first()
+    if source_match and (inventory_cogs or _inventory_cogs_row(source_match)):
+        raise ValueError('Inventory POS cost source already exists; use its exact original event and key.')
+    if inventory_cogs and payload.source_revision != 1:
+        raise ValueError('Inventory POS cost source events are immutable at revision 1.')
     if source_match and int(payload.source_revision) <= int(source_match.source_revision):
         raise ValueError('source_revision must be newer than the latest received revision.')
 
@@ -283,10 +353,20 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
         db.flush()
     except IntegrityError:
         db.rollback()
+        winner = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
+        if inventory_cogs or (winner is not None and _inventory_cogs_row(winner)):
+            if winner is not None:
+                return _inventory_cogs_replay(winner, payload)
+            if db.query(IntegrationReviewItem.id).filter_by(source_app=source_app,
+                    source_event_id=payload.source_event_id, source_revision=payload.source_revision).first():
+                raise ValueError('Inventory POS cost source already exists with a different key.') from None
         if pos_evidence:
             winner = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if winner:
                 return _pos_evidence_replay(winner, payload)
+            if close and db.query(IntegrationReviewItem.id).filter_by(
+                    source_app='pos', source_event_id=payload.source_event_id, source_revision=1).first():
+                raise ValueError('Register shift already has different close evidence.') from None
         if private_delivery:
             existing = db.query(IntegrationReviewItem).filter(IntegrationReviewItem.idempotency_key == key).first()
             if existing and same_delivery(existing,payload):
@@ -298,13 +378,14 @@ def create_review_item(db: Session, payload: IntegrationReviewCreate, *, trusted
         entity_type='integration_review_item',
         entity_id=row.id,
         action='intake_validated' if validation['valid'] else 'intake_validation_failed',
-        after={'status': row.status, 'validation': validation},
+        user=register_sender if close else None,
+        after={'status': row.status, 'validation': validation, **({'register_close': close} if close else {})},
         source_app=source_app,
         correlation_id=payload.correlation_id,
     )
     db.commit()
     db.refresh(row)
-    return _serialize(row,db if private_delivery else None)
+    return _serialize(row,db if private_delivery else None, close_sender=close is not None)
 
 
 def _staff_payroll_approval_has_paid_partner(db: Session, row: IntegrationReviewItem) -> bool:
@@ -317,14 +398,27 @@ def _staff_payroll_approval_has_paid_partner(db: Session, row: IntegrationReview
     ).first() is not None
 
 
-def _staff_payroll_revision_of(row: IntegrationReviewItem) -> int | None:
-    if row.source_app != 'staff' or not str(row.source_event_id or '').endswith(':Paid'):
-        return None
-    payload = _loads(row.payload_json)
+def _staff_payroll_run(payload: dict) -> dict:
     run = payload.get('run') if isinstance(payload, dict) else None
     if not isinstance(run, dict):
         nested = payload.get('payload') if isinstance(payload, dict) else None
         run = nested.get('run') if isinstance(nested, dict) else None
+    return run if isinstance(run, dict) else {}
+
+
+def _staff_is_paid_adjustment(run: dict) -> bool:
+    return str(run.get('revision_treatment') or '').strip().lower() == 'adjust_paid'
+
+
+def _staff_payroll_revision_of(row: IntegrationReviewItem) -> int | None:
+    if row.source_app != 'staff' or not str(row.source_event_id or '').endswith(':Paid'):
+        return None
+    run = _staff_payroll_run(_loads(row.payload_json))
+    # A difference-only adjustment is not a replacement payment. A reference
+    # carries evidence, never authority to suppress an earlier real cash-out.
+    # Hold legacy malformed cash-out adjustments as well (see validation).
+    if getattr(row, 'financial_effect', None) == 'reference_only' or _staff_is_paid_adjustment(run):
+        return None
     try:
         revision_of = int((run or {}).get('revision_of_run_id') or 0)
     except (TypeError, ValueError):
@@ -612,7 +706,7 @@ def get_item(db: Session, item_id: int):
     return row
 
 
-def _locked_item(db: Session, item_id: int):
+def _locked_item(db: Session, item_id: int, *, strict_accept=False):
     row = (
         db.query(IntegrationReviewItem)
         .filter(IntegrationReviewItem.id == int(item_id))
@@ -622,6 +716,9 @@ def _locked_item(db: Session, item_id: int):
     )
     if not row:
         raise ValueError('Review item not found.')
+    if row.source_entity_type == register.KIND or (row.idempotency_key or '').startswith(register.UUID_PREFIX):
+        if not (strict_accept and row.source_app == "pos" and row.source_entity_type == register.KIND):
+            register.guard_review(row)
     return row
 
 
@@ -675,14 +772,20 @@ def _current_validation(db: Session, row: IntegrationReviewItem, *, selected_acc
     return validate_review_payload(db, payload)
 
 
-def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None):
-    row = _locked_item(db, item_id)
+def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, username: str | None, *, reviewer=None):
+    row = _locked_item(db, item_id, strict_accept=True)
     if row.source_entity_type == MANUAL_POSTING_KIND:
         raise ValueError('Manual posting assertion remains unverified until authoritative provider evidence is reconciled.')
     if row.status == 'accepted':
+        if row.source_entity_type == register.KIND and register.is_strict(row):
+            raise ValueError('This register close already has its recorded independent decision.')
         return _serialize(row,db if is_delivery_row(row) else None)
     if row.status != 'ready_for_review':
         raise ValueError('Only validated items ready for review can be accepted.')
+
+    close = None
+    if row.source_app == 'pos' and row.source_entity_type == register.KIND:
+        close = register.decision(db, row, decision, reviewer, username)
 
     if is_delivery_row(row):
         if row.financial_effect != 'reference_only' or row.amount != 0 or row.proposed_account_id:
@@ -1074,8 +1177,9 @@ def accept_item(db: Session, item_id: int, decision: IntegrationReviewDecision, 
         entity_type='integration_review_item',
         entity_id=row.id,
         action='accepted',
-        user=_actor(username),
+        user=reviewer if close else _actor(username),
         after={
+            **({'register_close': {**close, 'reviewed_at': row.reviewed_at}} if close else {}),
             'status': row.status,
             'accepted_transaction_id': row.accepted_transaction_id,
             'accepted_journal_entry_id': row.accepted_journal_entry_id,

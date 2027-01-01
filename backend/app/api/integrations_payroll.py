@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -152,30 +153,114 @@ def strip_employee(employee: dict[str, Any]) -> dict[str, Any]:
     return {key: employee.get(key) for key in SAFE_EMPLOYEE_FIELDS if key in employee}
 
 
-def sync_employee_references(db: Session, payload: dict[str, Any]) -> int:
-    body = _body(payload)
-    count = 0
-    for row in body.get('employees') or []:
-        safe = strip_employee(row)
-        employee_code = safe.get('employee_code')
-        if not employee_code:
-            continue
-        ref = db.query(ExternalEmployeeReference).filter(
-            ExternalEmployeeReference.external_source == payload['external_source'],
-            ExternalEmployeeReference.employee_code == employee_code,
-        ).first()
-        if not ref:
-            ref = ExternalEmployeeReference(external_source=payload['external_source'], employee_code=employee_code)
-            db.add(ref)
-        ref.source_staff_id = str(safe.get('source_staff_id') or '')
-        ref.display_name = safe.get('display_name') or ''
-        ref.department = safe.get('department')
-        ref.position = safe.get('position')
-        ref.role = safe.get('role')
-        ref.active = bool(safe.get('active', True))
-        ref.primary_department = safe.get('primary_department')
-        count += 1
-    return count
+def _employee_version(payload, employees):
+    # Staff uses local ISO seconds from employees.updated_at in the single
+    # event key. generated_at is delivery metadata, and "all" is a batch max.
+    key = payload['external_id']
+    if not isinstance(key, str) or not key.strip() or len(key) > 200:
+        raise HTTPException(422, 'Invalid Staff event identity')
+    if not key.startswith('employee-sync:'):
+        return None
+    try:
+        _, subject, value = key.split(':', 2)
+        version = datetime.strptime(value, '%Y-%m-%dT%H:%M:%S')
+        if version.isoformat() != value:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, 'Invalid Staff source version') from None
+    if subject == 'all' and payload['source_record_type'] == 'Employees' and payload['source_record_id'] is None:
+        return None
+    staff_id = payload['source_record_id']
+    if (payload['source_record_type'] != 'Employee' or type(staff_id) is not int
+            or subject != str(staff_id) or len(employees) != 1 or employees[0].get('source_staff_id') != staff_id):
+        raise HTTPException(409, 'Staff event and employee do not match')
+    return version
+
+
+def _reference_values(row):
+    return dict(display_name=row.get('display_name') or '', department=row.get('department'),
+                position=row.get('position'), role=row.get('role'), active=row.get('active', False),
+                primary_department=row.get('primary_department'))
+
+
+def _check_previous(db, ref, version):
+    # The greatest canonical key for this exact Staff ID is the high-water
+    # mark. Require its saved snapshot to agree with the current reference.
+    prefix = f'employee-sync:{ref.source_staff_id}:'
+    prior = db.query(IntegrationReceipt).filter_by(
+        external_source=EXTERNAL_SOURCE, event_type='employee.sync', source_record_type='Employee',
+        source_record_id=ref.source_staff_id,
+    ).filter(IntegrationReceipt.external_id.startswith(prefix)).order_by(IntegrationReceipt.external_id.desc()).first()
+    if not prior:
+        raise HTTPException(409, 'No ordered Staff baseline. Review the existing employee reference.')
+    try:
+        saved = json.loads(prior.payload_json)
+        rows = _body(saved)['employees']
+        previous = _employee_version(saved, rows)
+    except (ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        raise HTTPException(409, 'Review malformed historical Staff evidence.') from None
+    if (not previous or prior.external_id != saved['external_id'] or version <= previous
+            or rows[0].get('employee_code') != ref.employee_code or type(rows[0].get('active')) is not bool
+            or any(getattr(ref, k) != v for k, v in _reference_values(rows[0]).items())):
+        raise HTTPException(409, 'Older or inconsistent Staff evidence. Review the current reference.')
+
+
+def sync_employee_references(db: Session, payload: dict[str, Any], version: datetime | None) -> int:
+    rows = _body(payload)['employees']
+    codes, ids = set(), set()
+    for row in rows:
+        code, staff_id = row.get('employee_code'), row.get('source_staff_id')
+        if (not isinstance(code, str) or not code or code != code.strip()
+                or (staff_id is not None and (type(staff_id) is not int or staff_id <= 0))
+                or type(row.get('active', False)) is not bool
+                or (payload['external_id'].startswith('employee-sync:') and (not staff_id or 'active' not in row))):
+            raise HTTPException(422, 'Invalid employee identity or status')
+        if code in codes or (staff_id and staff_id in ids):
+            raise HTTPException(409, 'Duplicate employee in Staff batch')
+        codes.add(code)
+        if staff_id:
+            ids.add(str(staff_id))
+
+    matches = db.query(ExternalEmployeeReference).filter_by(external_source=EXTERNAL_SOURCE).filter(
+        or_(ExternalEmployeeReference.employee_code.in_(codes), ExternalEmployeeReference.source_staff_id.in_(ids))
+    ).populate_existing().with_for_update().all()
+    by_code = {ref.employee_code: ref for ref in matches}
+    if any(ref.employee_code not in codes for ref in matches):
+        raise HTTPException(409, 'Conflicting Staff identity')
+    pending = []
+    for row in rows:
+        code = row['employee_code']
+        source_id = str(row.get('source_staff_id') or '')
+        ref = by_code.get(code)
+        values = _reference_values(row)
+        if ref:
+            if ref.source_staff_id != source_id:
+                raise HTTPException(409, 'Conflicting Staff identity')
+            if version is None:
+                if any(getattr(ref, k) != v for k, v in values.items()):
+                    raise HTTPException(409, 'Changing an employee requires ordered individual Staff evidence')
+                continue
+            _check_previous(db, ref, version)
+        else:
+            ref = ExternalEmployeeReference(external_source=EXTERNAL_SOURCE, employee_code=code,
+                                            source_staff_id=source_id)
+        pending.append((ref, values))
+    for ref, values in pending:
+        for key, value in values.items():
+            setattr(ref, key, value)
+        db.add(ref)
+    return len(pending)
+
+
+def _replay(existing, payload):
+    if 'employee.sync' in (existing.event_type, payload['event_type']):
+        # A regenerated envelope can have a later export time for the same revision.
+        def evidence(event):
+            return json.dumps([event['event_type'], event['source_record_type'], event['source_record_id'],
+                               _body(event).get('employees')], sort_keys=True)
+        if evidence(json.loads(existing.payload_json)) != evidence(payload):
+            raise HTTPException(409, 'Staff event identity reused with different evidence')
+    return {'status': 'already_applied', 'receipt_id': existing.id}
 
 
 def scrub_employee_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -183,7 +268,10 @@ def scrub_employee_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
         return payload
     scrubbed = dict(payload)
     body = dict(_body(payload))
-    body['employees'] = [strip_employee(row) for row in body.get('employees') or []]
+    rows = body.get('employees')
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise HTTPException(422, 'Invalid Staff batch')
+    body['employees'] = [strip_employee(row) for row in rows]
     if isinstance(payload.get('payload'), dict):
         scrubbed['payload'] = body
     else:
@@ -193,16 +281,25 @@ def scrub_employee_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 def store_receipt(db: Session, payload: dict[str, Any], expected_event_types: set[str]) -> dict[str, Any]:
     validate_event(payload, expected_event_types)
+    stored_payload = scrub_employee_sync_payload(payload)
+    if payload['event_type'] == 'employee.sync':
+        version = _employee_version(payload, _body(stored_payload)['employees'])
+        # Serialize before the receipt lookup, including first inserts where
+        # no reference exists to lock. Only employee intake takes this lock.
+        connection = db.connection()
+        if connection.dialect.name == 'postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(5824292328104731)'))
+        elif connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql('BEGIN IMMEDIATE')
     existing = db.query(IntegrationReceipt).filter(
         IntegrationReceipt.external_source == payload['external_source'],
         IntegrationReceipt.external_id == payload['external_id'],
     ).first()
     if existing:
-        return {'status': 'already_applied', 'receipt_id': existing.id}
+        return _replay(existing, stored_payload)
 
-    stored_payload = scrub_employee_sync_payload(payload)
     preview = simple_preview(stored_payload)
-    employee_count = sync_employee_references(db, payload) if payload['event_type'] == 'employee.sync' else 0
+    employee_count = sync_employee_references(db, stored_payload, version) if payload['event_type'] == 'employee.sync' else 0
     outcome = {
         'review_queue': 'payroll',
         'journal_preview': preview,
@@ -233,7 +330,11 @@ def store_receipt(db: Session, payload: dict[str, Any], expected_event_types: se
             IntegrationReceipt.external_source == payload['external_source'],
             IntegrationReceipt.external_id == payload['external_id'],
         ).first()
-        return {'status': 'already_applied', 'receipt_id': existing.id if existing else None}
+        if existing:
+            return _replay(existing, stored_payload)
+        if payload['event_type'] == 'employee.sync':
+            raise HTTPException(409, 'Employee reference conflict. Retry the original Staff event.') from None
+        return {'status': 'already_applied', 'receipt_id': None}
     return {'status': 'accepted', 'receipt_id': receipt.id, 'outcome': outcome}
 
 
@@ -252,8 +353,13 @@ def update_outcome(row: IntegrationReceipt, updates: dict[str, Any]) -> dict[str
 
 
 @router.post('/employees')
-async def receive_employees(payload: dict[str, Any], db: Session = Depends(get_db), _=Depends(require_integration_key)):
-    return store_receipt(db, payload, {'employee.sync'})
+def receive_employees(payload: dict[str, Any], db: Session = Depends(get_db), _=Depends(require_integration_key)):
+    try:
+        return store_receipt(db, payload, {'employee.sync'})
+    finally:
+        # Successful writes commit inside store_receipt. Release the intake
+        # lock on rejection and duplicate reads before returning to the client.
+        db.rollback()
 
 
 @router.post('/runs')
