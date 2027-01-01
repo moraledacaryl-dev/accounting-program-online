@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from hmac import compare_digest
 from datetime import datetime
@@ -28,6 +29,7 @@ SAFE_EMPLOYEE_FIELDS = {
     'active',
     'primary_department',
     'source_staff_id',
+    'source_revision',
 }
 ACCEPTED_EVENT_TYPES = {
     'employee.sync',
@@ -159,6 +161,28 @@ def _employee_version(payload, employees):
     key = payload['external_id']
     if not isinstance(key, str) or not key.strip() or len(key) > 200:
         raise HTTPException(422, 'Invalid Staff event identity')
+    if key.startswith('employee-sync:r1:'):
+        def positive(value):
+            return type(value) is int and 0 < value <= 2**63 - 1
+
+        if not employees or any(not positive(row.get(field)) for row in employees
+                                for field in ('source_staff_id', 'source_revision')):
+            raise HTTPException(422, 'Missing or invalid Staff revision evidence')
+        vector = [f"{row['source_staff_id']}:{row['source_revision']}" for row in employees]
+        subject = payload['source_record_id']
+        if payload['source_record_type'] == 'Employees' and subject is None:
+            digest = hashlib.sha256(','.join(vector).encode('ascii')).hexdigest()
+            expected = f'employee-sync:r1:all:{digest}'
+        elif (payload['source_record_type'] == 'Employee' and positive(subject)
+              and len(vector) == 1 and employees[0]['source_staff_id'] == subject):
+            expected = f'employee-sync:r1:{vector[0]}'
+        else:
+            raise HTTPException(409, 'Staff revision subject mismatch')
+        if key != expected:
+            raise HTTPException(409, 'Staff revision key mismatch')
+        return None  # Ordering is per row, never per envelope.
+    if any('source_revision' in row for row in employees):
+        raise HTTPException(422, 'Revision requires a revisioned Staff event')
     if not key.startswith('employee-sync:'):
         return None
     try:
@@ -215,7 +239,7 @@ def sync_employee_references(db: Session, payload: dict[str, Any], version: date
                 or type(row.get('active', False)) is not bool
                 or (payload['external_id'].startswith('employee-sync:') and (not staff_id or 'active' not in row))):
             raise HTTPException(422, 'Invalid employee identity or status')
-        if code in codes or (staff_id and staff_id in ids):
+        if code in codes or (staff_id and str(staff_id) in ids):
             raise HTTPException(409, 'Duplicate employee in Staff batch')
         codes.add(code)
         if staff_id:
@@ -233,17 +257,29 @@ def sync_employee_references(db: Session, payload: dict[str, Any], version: date
         source_id = str(row.get('source_staff_id') or '')
         ref = by_code.get(code)
         values = _reference_values(row)
+        revision = row.get('source_revision')
         if ref:
             if ref.source_staff_id != source_id:
                 raise HTTPException(409, 'Conflicting Staff identity')
-            if version is None:
+            if revision is not None or ref.source_revision is not None:
+                if revision is None or ref.source_revision is None:
+                    raise HTTPException(409, 'Review legacy Staff baseline before changing revision scheme')
+                if revision < ref.source_revision:
+                    raise HTTPException(409, 'Older Staff revision')
+                if revision == ref.source_revision:
+                    if any(getattr(ref, k) != v for k, v in values.items()):
+                        raise HTTPException(409, 'Conflicting Staff revision')
+                    continue
+            elif version is None:
                 if any(getattr(ref, k) != v for k, v in values.items()):
                     raise HTTPException(409, 'Changing an employee requires ordered individual Staff evidence')
                 continue
-            _check_previous(db, ref, version)
+            else:
+                _check_previous(db, ref, version)
         else:
             ref = ExternalEmployeeReference(external_source=EXTERNAL_SOURCE, employee_code=code,
                                             source_staff_id=source_id)
+        values["source_revision"] = revision
         pending.append((ref, values))
     for ref, values in pending:
         for key, value in values.items():

@@ -126,3 +126,58 @@ def test_bulk_bootstrap_and_unproven_reference_do_not_acquire_guessed_versions(r
     assert send(event(9, employee(1, True), bulk=True)).status_code == 409
     assert db.query(Ref).filter_by(source_staff_id='1').one().active is False
     assert db.query(IntegrationReceipt).count() == 1
+
+
+def revised(*rows, bulk=False):
+    import hashlib
+    envelope = event(1, *rows, bulk=bulk)
+    vector = ','.join(f"{r['source_staff_id']}:{r['source_revision']}" for r in rows)
+    key = 'all:' + hashlib.sha256(vector.encode('ascii')).hexdigest() if bulk else vector
+    envelope['external_id'] = 'employee-sync:r1:' + key
+    return envelope
+
+
+def test_revision_order_across_single_and_bulk_same_second(receiver):
+    client, send, db = receiver
+    first = dict(employee(1, True), source_revision=1)
+    resigned = dict(employee(1, False), source_revision=2)
+    other = dict(employee(2, True), source_revision=17)
+    assert client.post(URL, json=revised(first)).status_code == 401
+    assert send(revised(first)).status_code == 200
+    batch = revised(resigned, other, bulk=True)
+    assert send(batch).status_code == 200
+    assert send(revised(resigned)).json()['outcome']['employee_references_upserted'] == 0
+    assert send(revised(dict(resigned, active=True), bulk=True)).status_code == 409
+    assert send(revised(dict(other, source_revision=16))).status_code == 409
+    assert send(revised(dict(first, source_revision=3), dict(other, source_revision=16), bulk=True)).status_code == 409
+    assert db.query(Ref).filter_by(source_staff_id='1').one().active is False
+    assert send(revised(dict(first, source_revision=3))).status_code == 200
+    assert send(batch).json()['status'] == 'already_applied'
+    assert send(revised(resigned, bulk=True)).status_code == 409
+    db.expire_all()
+    assert db.query(Ref).filter_by(source_staff_id='1').one().active is True
+    assert db.query(IntegrationReceipt).count() == 4
+
+
+def test_no_downgrade_or_implicit_legacy_binding(receiver):
+    _, send, db = receiver
+    row = dict(employee(1, True), source_revision=1)
+    assert send(event(1, employee(1, True))).status_code == 200
+    assert send(revised(row)).status_code == 409
+    assert send(revised(dict(employee(2, False), source_revision=1))).status_code == 200
+    assert send(event(9, employee(2, True))).status_code == 409
+    assert send(event(9, row)).status_code == 422
+    assert send(revised(row, dict(row, employee_code='OTHER'), bulk=True)).status_code == 409
+    assert db.query(Ref).filter_by(source_staff_id='1').one().source_revision is None
+
+
+@pytest.mark.parametrize('value', [None, False, 0, -1, '1', 2**63])
+def test_partial_revision_evidence_is_atomic(receiver, value):
+    _, send, db = receiver
+    batch = revised(dict(employee(1, True), source_revision=1),
+                    dict(employee(2, False), source_revision=2), bulk=True)
+    batch['payload']['employees'][1]['source_revision'] = value
+    assert send(batch).status_code == 422
+    del batch['payload']['employees'][1]['source_revision']
+    assert send(batch).status_code == 422
+    assert db.query(Ref).count() == db.query(IntegrationReceipt).count() == 0

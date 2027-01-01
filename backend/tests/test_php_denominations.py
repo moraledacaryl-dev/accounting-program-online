@@ -60,7 +60,7 @@ def test_additive_migration_retains_populated_original_custody(tmp_path):
     with sqlite3.connect(path) as c:
         assert before==c.execute('SELECT id,opening_amount,opening_note,active_account_id FROM cash_custody_observations').fetchall()
         assert c.execute('SELECT opening_denominations,closing_denominations FROM cash_custody_observations').fetchall()==[(None,None)]
-        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0029_cash_denominations'
+        assert c.execute('SELECT version_num FROM alembic_version').fetchone()[0]=='0030_staff_revision'
 
 
 def test_owner_count_lines_saved_and_closed_count_does_not_change_ledger():
