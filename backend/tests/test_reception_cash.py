@@ -255,6 +255,46 @@ def test_undated_posted_effect_is_not_a_silent_zero(ctx):
     assert response.headers["cache-control"] == "no-store"
 
 
+@pytest.mark.parametrize("kind", ["transaction", "transfer"])
+@pytest.mark.parametrize("bad_date", ["2026-AB-01", "2026-00-01", "2026-04-31", "2026-02-29",
+                                       "1900-02-29", "0000-01-01", "2099-13-01"])
+def test_impossible_posted_date_holds_drawer_summary(ctx, kind, bad_date):
+    db, account, client = ctx
+    bank = FinancialAccount(name="Fictional bank", code="FICT-DATE-BANK", account_type="bank", currency="PHP")
+    db.add(bank); db.flush()
+    if kind == "transaction":
+        row = MoneyTransaction(financial_account_id=account.id, transaction_date=bad_date,
+                               direction="in", amount=30, status="posted")
+    else:
+        row = AccountTransfer(from_account_id=bank.id, to_account_id=account.id,
+                              transfer_date=bad_date, amount=30, status="posted")
+    db.add(row); db.commit()
+    result = client.get(SUMMARY, headers=HEADERS)
+    assert result.status_code == 503 and result.headers["cache-control"] == "no-store"
+    # The ledger's actual date is not guessed or rewritten by this read.
+    assert (row.transaction_date if kind == "transaction" else row.transfer_date) == bad_date
+    row.status = "draft"; db.commit()
+    assert client.get(SUMMARY, headers=HEADERS).status_code == 200
+
+
+def test_valid_leap_dates_and_unrelated_invalid_rows_do_not_hold_drawer(ctx):
+    db, account, client = ctx
+    bank = FinancialAccount(name="Fictional bank", code="FICT-DATE-BANK", account_type="bank", currency="PHP")
+    db.add(bank); db.flush()
+    db.add_all([
+        MoneyTransaction(financial_account_id=account.id, transaction_date="2000-02-29",
+                         direction="in", amount=30, status="posted"),
+        AccountTransfer(from_account_id=bank.id, to_account_id=account.id,
+                        transfer_date="2024-02-29", amount=20, status="posted"),
+        MoneyTransaction(financial_account_id=bank.id, transaction_date="2026-04-31",
+                         direction="in", amount=999, status="posted"),
+    ])
+    db.commit()
+    result = client.get(SUMMARY, headers=HEADERS)
+    assert result.status_code == 200, result.text
+    assert result.json()["opening_ledger"] == "150.0000"
+
+
 def test_named_browser_drawer_view_is_separately_gated_and_never_writes(ctx, monkeypatch):
     from types import SimpleNamespace
     from app.api.deps import get_current_user
