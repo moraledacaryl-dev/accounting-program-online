@@ -445,6 +445,14 @@ def owner_review(db,scope,user,transaction_id,payload):
         if (not payload.receipt_no or payload.receipt_no.strip().upper()!=row.reference_no
                 or payload.amount!=Decimal(str(row.amount))):
             fail(422,'Check the receipt and counted amount independently.')
+        expected_direction='in' if CATEGORY[meta['category']][0]=='Intake' else 'out'
+        # The screen shows the captured category's Money In / Money Out
+        # meaning, not any later inconsistent ledger direction. Verify the
+        # original pending receipt before applying a financial effect.
+        if (CATEGORY[meta['category']][2]!='manual' or row.direction!=expected_direction
+                or row.payment_method!='cash' or row.external_id!=hashlib.sha256(row.reference_no.encode()).hexdigest()
+                or row.reversed_from_id is not None or row.posted_at is not None or row.approved_by is not None):
+            fail(409,'Original cash receipt direction or source evidence changed. Hold for review.')
         if meta['category']=='pool_sales':
             if (payload.pool_adults is None or payload.pool_children is None or
                     (payload.pool_adults,payload.pool_children)!=(meta['pool_adults'],meta['pool_children'])):
