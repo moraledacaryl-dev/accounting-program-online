@@ -282,3 +282,39 @@ test('Reception drawer exposes only approved local destinations and clears on ac
   await expect(links).toHaveCount(0);
   await expect(page.getByText('Opening ledger balance')).toHaveCount(0);
 });
+
+
+test('Reception drawer holds internally inconsistent ledger or physical count and preserves verified zero', async ({page})=>{
+  let summary={...drawerFixture};
+  await page.route('**/api/**',route=>{
+    const p=new URL(route.request().url()).pathname;
+    if(p==='/api/auth/me')return route.fulfill({json:{id:11,username:'fictional',role:'staff',permissions:[]}});
+    if(p==='/api/reception-transactions/daily-drawer-summary')return route.fulfill({json:summary});
+    return route.fulfill({status:403,json:{}});
+  });
+  await page.goto('/reception-transactions');
+  await expect(page.getByText('Current ledger summary')).toBeVisible();
+  await expect(page.getByText('Opening ledger balance')).toBeVisible();
+  async function refresh(value){
+    summary=value;
+    await page.getByRole('button',{name:'Refresh drawer'}).click();
+  }
+  for(const contradictory of [
+    {...drawerFixture,expected_cash:'123.0000'},
+    {...drawerFixture,money_out:'-3.0000',expected_cash:'128.0000'},
+    {...drawerFixture,counted_cash:'120.0000',variance:'-2.0000'},
+    {...drawerFixture,reconciliation_status:'closed'},
+    {...drawerFixture,reconciliation_status:'closed',counted_cash:'120.0000',variance:'0.0000',
+      source_updated_at:'2026-12-27T01:00:00Z'},
+  ]){
+    await refresh(contradictory);
+    await expect(page.getByRole('status').filter({hasText:'Unavailable'})).toBeVisible();
+    await expect(page.getByText('Opening ledger balance')).toHaveCount(0);
+  }
+  const zero={...drawerFixture,opening_ledger:'0.0000',money_in:'0.0000',money_out:'0.0000',
+    expected_cash:'0.0000',counted_cash:'0.0000',variance:'0.0000',reconciliation_status:'closed',
+    source_updated_at:'2026-12-27T01:00:00Z'};
+  await refresh(zero);
+  await expect(page.getByText('Current ledger summary')).toBeVisible();
+  await expect(page.locator('dt').filter({hasText:'Closed physical cash count'}).locator('..').locator('dd')).toHaveText('PHP 0.0000');
+});
