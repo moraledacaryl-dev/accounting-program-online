@@ -8,7 +8,7 @@ from app.services.bir_service import ensure_date_unlocked
 from app.services.cashflow_service import (
     _account_day_expected_values,
     _as_float,
-    _normalize_reconciliation_status,
+    _count_submission_status,
     _safe_date,
     _serialize_reconciliation,
     ensure_default_financial_accounts,
@@ -27,6 +27,7 @@ def create_cash_reconciliation_uncommitted(
     Pass 68 uses this boundary so the reconciliation and its Operations outbox
     event are persisted atomically by the API request's single commit.
     """
+    recon_status = _count_submission_status(payload.status, username)
     ensure_default_financial_accounts(db)
 
     account = db.get(FinancialAccount, int(payload.financial_account_id))
@@ -70,12 +71,11 @@ def create_cash_reconciliation_uncommitted(
         )
     else:
         ensure_reconciliation_editable(row)
+        if row.posted_at:
+            ensure_date_unlocked(db, row.posted_at, scope='bir', action='replace cash reconciliation')
         for line in list(row.lines or []):
             db.delete(line)
 
-    recon_status = _normalize_reconciliation_status(payload.status)
-    if recon_status == 'closed' and abs(variance) >= 0.01 and not (payload.notes or '').strip():
-        raise ValueError('Variance note is required when closing with non-zero variance.')
 
     row.opening_balance = opening_balance
     row.expected_in = expected_in
@@ -84,11 +84,11 @@ def create_cash_reconciliation_uncommitted(
     row.actual_counted = actual_counted
     row.variance = variance
     row.status = recon_status
-    row.counted_by = payload.counted_by or username
-    row.approved_by = username if row.status in {'reviewed', 'closed'} else row.approved_by
-    row.posted_at = recon_date if row.status in {'reviewed', 'closed'} else row.posted_at
-    row.closed_at = recon_date if row.status == 'closed' else None
-    row.locked_at = recon_date if row.status == 'closed' else None
+    row.counted_by = username
+    row.approved_by = None
+    row.posted_at = None
+    row.closed_at = None
+    row.locked_at = None
     row.notes = payload.notes
     db.add(row)
     db.flush()
