@@ -167,6 +167,25 @@ def close_box(db,config,user,ident,payload):
     row.closing_amount=payload.amount;row.closing_note=payload.note;row.closing_denominations=payload.denomination_counts;row.closed_at=stamp(captured);row.closing_business_date=day;row.active_account_id=None
     result=project(row);db.commit();return result
 
+def verify_closed_count(row,account,captured):
+    """Recheck persisted physical proof, not just the amounts on screen."""
+    try:
+        opening=Actual(business_date=row.business_date,amount=row.opening_amount,
+            note=row.opening_note,denomination_counts=row.opening_denominations)
+        closing=Actual(business_date=row.closing_business_date,amount=row.closing_amount,
+            note=row.closing_note,denomination_counts=row.closing_denominations)
+        opened=datetime.fromisoformat(row.opened_at)
+        closed=datetime.fromisoformat(row.closed_at)
+        if (opened.utcoffset() is None or closed.utcoffset() is None or captured.utcoffset() is None
+                or not opened<=closed<=captured
+                or business_today(opened)!=row.business_date or business_today(closed)!=row.closing_business_date
+                or row.active_account_id is not None
+                or (account.currency!='PHP' and (opening.denomination_counts is not None or closing.denomination_counts is not None))):
+            raise ValueError()
+    except (ValueError,TypeError,OverflowError,AttributeError):
+        shared.fail(409,'Stored physical count or denomination evidence requires review. Mark held; do not verify.')
+
+
 def review(db,config,user,ident,payload):
     shared.reviewer(config,user)
     row=db.execute(select(Observation).where(Observation.id==ident).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
@@ -183,6 +202,8 @@ def review(db,config,user,ident,payload):
         shared.fail(409,'Count details or review date changed. Refresh before reviewing.')
     note=payload.reason.strip()
     if payload.decision not in {'verified','held'} or not note or not note.isprintable():shared.fail(422,'Enter an independent review reason.')
-    if payload.decision=='verified' and (payload.opening,payload.closing)!=(row.opening_amount,row.closing_amount):shared.fail(422,'Independently check both counts before verification.')
+    if payload.decision=='verified':
+        if (payload.opening,payload.closing)!=(row.opening_amount,row.closing_amount):shared.fail(422,'Independently check both counts before verification.')
+        verify_closed_count(row,account,captured)
     row.reviewer_id=user.id;row.reviewer_username=user.username;row.reviewed_at=stamp(captured);row.review_decision=payload.decision;row.review_reason=note
     result=project(row,True);db.commit();return result

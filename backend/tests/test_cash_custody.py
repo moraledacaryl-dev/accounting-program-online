@@ -126,6 +126,39 @@ def test_opening_closing_denomination_evidence_and_retry(ctx):
     assert db.query(MoneyTransaction).count()==db.query(AccountTransfer).count()==db.query(CashReconciliation).count()==0
 
 
+
+@pytest.mark.parametrize('change',[
+    {'opening_denominations':{'bill_50':1}},
+    {'closing_denominations':{'bill_100':2}},
+    {'closing_denominations':{'bill_250':1}},
+    {'closing_denominations':{'bill_100':True}},
+    {'opened_at':'2027-01-01T00:00:00'}, # no timezone
+    {'closing_business_date':'2000-01-01'},
+])
+def test_owner_cannot_verify_conflicting_persisted_count_evidence(ctx,change):
+    db,client,state,_=ctx
+    first=client.post(P+'/open',headers=h(11),json=opening(denomination_counts={'bill_100':1}))
+    assert first.status_code==200,first.text
+    rid=first.json()['id']
+    closed=client.post(P+f'/{rid}/close',headers=h(11),json=closing(
+        denomination_counts={'bill_100':2,'bill_50':1}))
+    assert closed.status_code==200,closed.text
+    row=db.get(CashCustodyObservation,rid)
+    # Fictional historically inconsistent stored proof. Owner can document
+    # the hold, but retyping the displayed totals cannot certify it.
+    for name,value in change.items():setattr(row,name,value)
+    db.commit()
+    state['id']=1
+    path=P+f'/{rid}/review'
+    result=client.post(path,headers=h(1),json={'decision':'verified','opening':'100','closing':'250',
+        'reason':'Independent physical check'})
+    assert result.status_code==409 and 'Stored physical count' in result.json()['detail']
+    assert db.get(CashCustodyObservation,rid).review_decision is None
+    held=client.post(path,headers=h(1),json={'decision':'held','reason':'Conflicting original count requires review'})
+    assert held.status_code==200 and held.json()['status']=='Needs review'
+    assert db.query(MoneyTransaction).count()==db.query(AccountTransfer).count()==db.query(CashReconciliation).count()==0
+
+
 @pytest.mark.parametrize('counts',[{'bill_100':-1},{'bill_100':1.5},{'bill_100':'1'},{'bill_100':True},{'unknown':1},{}])
 def test_invalid_denomination_counts(ctx,counts):
     db,client,_,_=ctx
