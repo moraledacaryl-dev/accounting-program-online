@@ -30,6 +30,7 @@ from app.models.entities import (
 from app.schemas.integration_review import IntegrationReviewDecision
 from app.services import chiller_ledger_evidence as evidence
 from app.services import integration_review_service as integration
+from app.services.integration_linkage_audit_service import accepted_linkage_audit
 
 FIX = json.loads((Path(__file__).parent / 'fixtures' / 'pos_chiller_settlement_candidates_185.json').read_text())
 DAY = date(2026, 12, 30)
@@ -108,6 +109,38 @@ def test_actual_receiver_and_acceptance_prove_cash_and_online_refunds(data):
         assert db.query(MoneyTransaction).count() == 4
         assert db.query(IntegrationReviewItem).count() == 4
         assert db.query(JournalEntry).count() == 2
+
+
+@pytest.mark.parametrize('field,value', [
+    ('module', 'restaurant'),
+    ('reference_no', 'FICT-SAME-AMOUNT-DIFFERENT-RECEIPT'),
+    ('linked_record_type', 'different_source'),
+    ('linked_record_id', 987654321),
+])
+def test_general_linkage_audit_binds_pos_drawer_receipt_without_journal(data, field, value):
+    # Real POS review intake and acceptance produces a cash drawer movement
+    # with no journal and an exact original transaction reference.
+    accept(data)
+    with Session(data) as db:
+        row = db.query(IntegrationReviewItem).filter_by(
+            financial_effect='cash_in', proposed_account_id=71).one()
+        tx = db.get(MoneyTransaction, row.accepted_transaction_id)
+        assert row.accepted_journal_entry_id is None
+        before = accepted_linkage_audit(db, source_app='pos')
+        assert before['verified_record_links'] == 4 and before['needs_review'] == 0
+        with db.begin_nested() as savepoint:
+            setattr(tx, field, value)
+            db.flush()
+            result = accepted_linkage_audit(db, source_app='pos')
+            assert result['verified_record_links'] == 3
+            assert result['needs_review'] == 1
+            assert result['by_state']['pos_source_mismatch'] == 1
+            assert result['findings'][0]['review_id'] == row.id
+            assert result['findings'][0]['target_kind'] == 'transaction'
+            savepoint.rollback()
+        assert accepted_linkage_audit(db, source_app='pos')['verified_record_links'] == 4
+        assert db.query(MoneyTransaction).count() == 4
+        assert db.query(IntegrationReviewItem).count() == 4
 
 
 @pytest.mark.parametrize('alias', ['fict online ref', 'FICT.ONLINE/REF', 'fict_online_ref'])
