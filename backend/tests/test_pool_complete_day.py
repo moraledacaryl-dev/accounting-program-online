@@ -204,6 +204,40 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
         assert private.get(path, headers=headers).status_code == 503
         savepoint.rollback()
     assert read().status_code == 200
+    # A late linked correction with a different reference and taxonomy may be
+    # imported before the original reversal flag is set. Both exact source
+    # receipts must be held, despite still looking individually unreversed.
+    later=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    for original in (tx,online_tx):
+        with db.begin_nested() as savepoint:
+            db.add(MoneyTransaction(direction='out',financial_account_id=original.financial_account_id,
+                amount=original.amount,module='adjustment',category='Fictional Correction',
+                transaction_date=later,payment_method=original.payment_method,reference_no='FICT-LATE-CORRECTION',
+                status='posted',posted_at=later,reversed_from_id=original.id))
+            db.flush()
+            assert original.is_reversed is False
+            assert read().status_code == 503
+            assert private.get(path,headers=headers).status_code == 503
+            status=c.get(C+'/'+day,headers=rh(1)).json()
+            assert status['candidate'] is None and status['complete'] is False
+            savepoint.rollback()
+        assert read().status_code == 200
+        assert private.get(path,headers=headers).status_code == 200
+    # An unrelated reversal, including on the same online receiving account,
+    # is not a Pool correction and must not invalidate the certified day.
+    with db.begin_nested() as savepoint:
+        unrelated=MoneyTransaction(direction='in',financial_account_id=501,amount=10,module='other_income',
+            category='Fictional Unrelated',transaction_date=later,payment_method='gcash',reference_no='FICT-OTHER-LATER',
+            status='posted',posted_at=later)
+        db.add(unrelated);db.flush()
+        db.add(MoneyTransaction(direction='out',financial_account_id=501,amount=10,module='adjustment',
+            category='Fictional Correction',transaction_date=later,payment_method='gcash',reference_no='FICT-OTHER-REVERSAL',
+            status='posted',posted_at=later,reversed_from_id=unrelated.id))
+        db.flush()
+        assert read().status_code == 200
+        assert private.get(path,headers=headers).status_code == 200
+        savepoint.rollback()
+    assert db.query(MoneyTransaction).count()==2
     online_tx.is_reversed=True;db.commit()
     assert private.get(parent_path, headers=parent_headers).status_code == 503
     assert private.get(path,headers=headers).status_code==503
