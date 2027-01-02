@@ -87,6 +87,11 @@ def canonical_tx(db,row,tx,credit):
             and not any((tx.linked_record_type,tx.linked_record_id,tx.receivable_id,tx.payable_id)))
     require((tx.module,tx.category,tx.subcategory,tx.level3_item)==tuple(mapping[k] for k in ('module','category','bucket','item'))
             and tx.external_source in mapping['sources'],'Existing payment has no exact approved Pool purpose.')
+    # Do not rely solely on the original reversal flag; a linked correction
+    # on a different date may arrive first. Even an unresolved correction holds
+    # the gross-only receipt proof until the canonical ledger is consistent.
+    require(db.execute(select(MoneyTransaction.id).where(MoneyTransaction.reversed_from_id==tx.id).limit(1)).scalar_one_or_none() is None,
+            'Pool online receipt has linked reversal evidence. Review before closing.')
     ref=credit['credit_reference']
     require(tx.reference_no and service._normalized_ref(tx.reference_no)==service._normalized_ref(ref)
             and tx.financial_account_id==credit['account_id'] and tx.transaction_date==credit['credit_date']

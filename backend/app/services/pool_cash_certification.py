@@ -129,6 +129,13 @@ def scoped_rows(db,day,account,mapping):
                 and 0<=meta['pool_adults']<=1000 and 0<=meta['pool_children']<=1000
                 and meta['pool_adults']+meta['pool_children']>0)
         result.append((row,meta))
+    # A linked correction can be dated after the source receipt and imported
+    # before the original flag is synchronized. The original id, not its date,
+    # determines whether gross-only receipt proof must be held.
+    if result:
+        original_ids=[row.id for row,_ in result]
+        require(db.execute(select(Tx.id).where(Tx.reversed_from_id.in_(original_ids)).limit(1)).scalar_one_or_none() is None,
+                'Pool cash receipt has linked reversal evidence. Review before closing.')
     return result
 
 
