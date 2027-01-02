@@ -241,6 +241,22 @@ def require_transfer_free_day(db, day, account):
     require(transfers is None,'Pool cash transfer or adjustment requires separate review. Close is held.')
 
 
+def require_consistent_denominations(box):
+    # Existing verified count records may carry optional piece evidence. Reuse
+    # the exact capture-time typed model at every downstream read so a changed
+    # or malformed breakdown cannot leave a gross-only close publishable.
+    # Legacy denomination-free counts remain eligible under existing checks;
+    # no missing composition is inferred, and historical hashes stay stable.
+    try:
+        for label,day in (('opening',box.business_date),('closing',box.closing_business_date)):
+            counts=getattr(box,label+'_denominations')
+            if counts is not None:
+                custody.Actual(business_date=day,amount=getattr(box,label+'_amount'),
+                    note=getattr(box,label+'_note'),denomination_counts=counts)
+    except (ValueError,TypeError,AttributeError,ArithmeticError):
+        lane.fail(409,'Stored Pool Money denomination evidence requires independent review. Close is held.')
+
+
 def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
     cfg,account,category,window,mapping,binding=ctx
     n=now()
@@ -281,6 +297,7 @@ def cash_snapshot(db,day,user,ctx,custody_id=None,lock=False):
             and box.closing_amount is not None and instant(box.opened_at)<=window[1]
             and window[2]<=instant(box.closed_at)<=instant(box.reviewed_at)<=n,
             'Pool cash custody has not been independently verified for this same full window.')
+    require_consistent_denominations(box)
     cents=sum(x['cash_centavos'] for x in receipts)
     require((box.closing_amount-box.opening_amount)*100==cents,'Pool Money count does not match verified cash receipts. Review discrepancy.')
     box_data={k:getattr(box,k) for k in ('id','account_id','account_code','actor_id','actor_username','staff_id',
