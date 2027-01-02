@@ -45,3 +45,13 @@ test('newer source guidance separates count submission from independent review w
   assert.match(owner,/Before distributing instruction for the newer Accounting source/);
   assert.match(owner,/replacing the count invalidates its previous review/);
 });
+
+test('only owner readiness explains newer complete-day evidence holds',()=>{
+  const owner=trainingReadinessFor('owner').steps.join(' ');
+  assert.match(owner,/after the release and assigned access are verified/);
+  assert.match(owner,/Other \(non-Pool\) receipt remains excluded only while its original checked report is still valid/);
+  assert.match(owner,/linked correction the next day, hold the day’s proof for review/);
+  assert.match(owner,/instead of keeping the old total or showing zero/);
+  assert.match(owner,/An unrelated receipt is not a linked correction/);
+  for(const role of ['front_desk','cashier','accounting_admin','manager','auditor'])assert.doesNotMatch(trainingReadinessFor(role).steps.join(' '),/complete-day Pool receipt review/);
+});
