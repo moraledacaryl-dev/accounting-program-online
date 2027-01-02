@@ -20,6 +20,14 @@ DUE = timedelta(minutes=5)
 TTL = timedelta(minutes=10)
 ZONE = ZoneInfo("Asia/Manila")
 HEX = re.compile(r"[a-f0-9]{64}\Z")
+# Existing Accounting mirror excludes these explicit negative textual codes.
+# They are not alternate positive status evidence. A mixed primary/secondary
+# report cannot certify a complete list of today's confirmed bookings.
+NON_BOOKED_CODES = frozenset({
+    "cancelled", "canceled", "noshow", "no_show", "cancelledbyguest", "cancelledbyhost",
+    "black", "blocked", "blackout", "out_of_service", "outofservice",
+    "allotment", "waitlist", "nonpayment", "request", "inquiry",
+})
 
 
 class ProofUnavailable(ValueError):
@@ -90,6 +98,9 @@ def _project_item(item, prop, today):
     booked = overnight and status in {"confirmed", "new"} and sub not in CANCELLED_SUB_STATUSES
     if booked and sub in AMBIGUOUS_ACTIVE_SUB_STATUSES:
         raise ProofUnavailable("Booking status requires review")
+    secondary = item.get("statusCode")
+    if booked and isinstance(secondary, str) and secondary.strip().lower() in NON_BOOKED_CODES:
+        raise ProofUnavailable("Contradictory booking status requires review")
     # Tentative request, inquiry, blackout and cancellations are not booked stays.
     rid, uid, qty = None, None, None
     if booked:
