@@ -97,7 +97,7 @@ def test_booked_physical_subset_combination_dedup_stale_cancelled_and_unknown(mo
         db.add_all([SystemSetting(key="integrations",value_json=json.dumps({"beds24":cfg})),
                     SystemSetting(key=catalog.CACHE_KEY,value_json=json.dumps(evidence))])
         db.commit()
-        def add(ref,rid,local,*,status="confirmed",source="confirmed",ago=0,end=1,uid="1",prop=PROPERTY):
+        def add(ref,rid,local,*,status="confirmed",source="confirmed",ago=0,end=1,uid="1",prop=PROPERTY,extra=None):
             booking=Booking(guest_name="Private guest never returned",external_source="beds24",
                             external_booking_id=ref,room_id=local,status=status)
             db.add(booking);db.flush()
@@ -105,16 +105,27 @@ def test_booked_physical_subset_combination_dedup_stale_cancelled_and_unknown(mo
                     local_booking_id=booking.id,last_synced_at=(now-timedelta(hours=ago)).isoformat(),
                     beds24_room_id=rid,beds24_unit_id=uid,beds24_check_in=day.isoformat(),
                     beds24_check_out=(day+timedelta(days=end)).isoformat(),
-                    raw_snapshot=json.dumps({"status":source,"roomQty":1,"id":ref,"guest":"Private"})))
+                    raw_snapshot=json.dumps({"status":source,"roomQty":1,"id":ref,"guest":"Private",**(extra or {})})))
             db.commit()
-        add("91","14",104)
-        add("92","12",102)  # duplicate component: counted once
         add("93","11",101,ago=25)
         add("94","11",101,status="cancelled")
         add("95","11",101,source="blocked")
         add("96","11",101,uid="999")
         add("97","11",101,end=0)
         add("98","11",101,prop="999")
+        for ref, conflict in enumerate((
+            {"propertyId": "999999"}, {"roomId": 12}, {"unitId": 2},
+            {"arrival": (day+timedelta(days=1)).isoformat()}, {"departure": day.isoformat()},
+            {"status": "request", "statusCode": "confirmed"}, {"subStatus": "unknown"},
+            {"statusCode": "inquiry"}, {"bookId": 999}, {"unitId": True},
+        ), 110):
+            add(str(ref),"11",101,extra=conflict)
+        assert read_parent_registry(db,PROPERTY,now=now)["booked_rooms"] is None
+        add("91","14",104,source="new",extra={
+            "propertyId": int(PROPERTY), "roomId": 14, "unitId": 1, "subStatus": "none",
+            "arrival": day.isoformat(), "departure": (day+timedelta(days=1)).isoformat(),
+        })
+        add("92","12",102)  # overlapping component, legacy snapshot without optional fields
         result=read_parent_registry(db,PROPERTY,now=now)
         assert result["booked_rooms"]["count"]==2
         assert result["booked_rooms"]["names"]==["Fictional 102","Fictional 103"]

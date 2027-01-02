@@ -62,18 +62,29 @@ def _booked_subset(db, prop, now, verified, evidence, config, names_by_id):
             raw = json.loads(row.raw_snapshot or "{}")
             if not isinstance(raw, dict) or type(raw.get("roomQty")) is not int or raw["roomQty"] != 1:
                 continue
-            statuses = {str(raw.get(key) or "").strip().lower() for key in ("status", "subStatus", "statusCode")} - {""}
-            if (statuses & {"cancelled", "canceled", "noshow", "no_show", "blocked", "blackout",
-                            "out_of_service", "outofservice", "black", "cancelledbyguest", "cancelledbyhost",
-                            "allotment", "waitlist", "nonpayment", "checkedout", "checked_out", "departed", "completed"}
-                    or not statuses & {"new", "reserved", "confirmed", "booked", "arrived", "checkedin",
-                                       "checked_in", "inhouse", "in_house", "staying"}):
+            # A positive secondary label cannot override an unconfirmed booking.
+            if raw.get("status") not in ("confirmed", "new"):
+                continue
+            if "subStatus" in raw and raw["subStatus"] not in ("none", "walkin", "actionRequired"):
+                continue
+            if str(raw.get("statusCode") or "").strip().lower() in {
+                    "cancelled", "canceled", "noshow", "no_show", "blocked", "blackout",
+                    "out_of_service", "outofservice", "black", "cancelledbyguest", "cancelledbyhost",
+                    "allotment", "waitlist", "nonpayment", "checkedout", "checked_out", "departed",
+                    "completed", "request", "inquiry"}:
                 continue
             rid, uid = catalog._id(row.beds24_room_id), catalog._id(row.beds24_unit_id)
             ref = catalog._id(row.beds24_booking_id)
             if not ref or ref in seen:
                 continue
             if any(catalog._id(raw[k]) != ref for k in ("id", "bookId") if raw.get(k) not in (None, "")):
+                continue
+            # Older snapshots can omit fields. Reject any explicit contradiction.
+            if any(k in raw and catalog._id(raw[k]) != expected for k, expected in (
+                    ("propertyId", prop), ("roomId", rid), ("unitId", uid))):
+                continue
+            if any(k in raw and raw[k] != expected for k, expected in (
+                    ("arrival", row.beds24_check_in), ("departure", row.beds24_check_out))):
                 continue
             entry = verified.get(rid)
             if (not entry or uid != entry["unit_id"] or room_id != entry["local_room_id"]
