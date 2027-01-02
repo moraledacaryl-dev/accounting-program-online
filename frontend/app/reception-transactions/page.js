@@ -22,9 +22,21 @@ function validDrawerSummary(data) {
   if (!data || typeof data !== 'object' || data.currency !== 'PHP' ||
       typeof data.business_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.business_date) ||
       !['missing', 'open', 'counted', 'reviewed', 'discrepancy_flagged', 'reversed', 'closed', 'ambiguous', 'unavailable'].includes(data.reconciliation_status)) return false;
-  const amount = value => typeof value === 'string' && /^-?\d+\.\d{4}$/.test(value);
-  return rows.every(([, key]) => key === 'counted_cash' || key === 'variance'
-    ? data[key] === null || amount(data[key]) : amount(data[key]));
+  const amount = value => typeof value === 'string' && /^-?\d{1,20}\.\d{4}$/.test(value);
+  if (!rows.every(([, key]) => key === 'counted_cash' || key === 'variance'
+    ? data[key] === null || amount(data[key]) : amount(data[key]))) return false;
+  // Exact four-decimal ledger units, not floating-point currency math.
+  const units = key => BigInt(data[key].replace('.', ''));
+  const movements = ['money_in', 'money_out', 'transfer_in', 'transfer_out'];
+  if (movements.some(key => units(key) < 0n) ||
+      units('opening_ledger') + units('money_in') - units('money_out') +
+        units('transfer_in') - units('transfer_out') !== units('expected_cash')) return false;
+  if (data.reconciliation_status === 'closed') {
+    return amount(data.counted_cash) && amount(data.variance) &&
+      units('counted_cash') >= 0n && units('counted_cash') - units('expected_cash') === units('variance') &&
+      typeof data.source_updated_at === 'string' && Number.isFinite(Date.parse(data.source_updated_at));
+  }
+  return data.counted_cash === null && data.variance === null && data.source_updated_at === null;
 }
 
 const workflows = [
