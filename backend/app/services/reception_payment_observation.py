@@ -477,6 +477,16 @@ def review_observation(db, user_id, observation_id, decision):
                 or (tx.payment_method or '').strip().lower() != row.method
                 or Decimal(str(tx.amount)) != row.amount):
             raise HTTPException(409, 'Existing payment does not match the verified reference, date, method and amount.')
+        # The selected transaction must be the unique canonical money record.
+        # Related booking/folio documents may legitimately carry this receipt
+        # reference; do not reject them merely for sharing the original credit.
+        # A second ledger entry or another submitted observation, however,
+        # defeats the exact-match proof and must not become a verified link.
+        refs={_normalized_ref(value) for value in (ref,row.issuer_receipt_no) if value}
+        if (db.execute(select(MoneyTransaction.id).where(MoneyTransaction.id!=tx.id,
+                _normalized_column(MoneyTransaction.reference_no).in_(refs)).limit(1)).first()
+                or _other_observation_candidates(db,(ref,row.issuer_receipt_no),row.id)):
+            raise HTTPException(409, 'Another ledger entry or observation uses this payment reference. Review the original before linking.')
         pool_tx=tx
         values.update(status='linked_existing', existing_transaction_id=tx.id,
                       verified_credit_date=decision.credit_date, verified_credit_reference=ref,
