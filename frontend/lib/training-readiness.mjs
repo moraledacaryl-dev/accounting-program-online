@@ -51,6 +51,7 @@ const owner = {
     'Cash counts: the amount can be entered as a total or counted by bill and coin pieces where authorized. A blank is not a counted zero. Keep opening, closing, and independent review separate.',
     'Only start staff use after the exact named staff scope, cash box openings/custody, receiving account and applicable feature are verified. Check the actual staff sign-in and do not give broad roles as a shortcut.',
     'Pool day-visitor payments and independent entrance counts, restaurant sales and breakfast workflows require separate live authorization and proof. Do not publish training completion as a financial certification.',
+    'For the newer complete-day Pool receipt review, after the release and assigned access are verified: an Other (non-Pool) receipt remains excluded only while its original checked report is still valid. For example, if a previously verified Pool receipt has a linked correction the next day, hold the day’s proof for review instead of keeping the old total or showing zero. An unrelated receipt is not a linked correction. Do not invent a refund or change the ledger just to clear the hold.',
   ],
   question: 'A staff scope is reviewed and a historical receipt is marked evidence checked. May staff begin posting new payments because those two reviews passed?',
   answer: 'No. Neither review grants staff access or posts a financial record. Verify the actual account, permission, feature and live workflow separately.',
