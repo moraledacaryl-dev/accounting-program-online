@@ -287,6 +287,60 @@ def test_private_accounting_folio_details_opt_in_scope_single_ledger_and_currenc
     assert read()["accounting_folio_balance_php"] is None
 
 
+
+@pytest.mark.parametrize("unknown_type", ["unclassified_adjustment", "", " legacy_credit "])
+def test_reception_folio_balance_holds_unclassified_line_not_false_zero(context, monkeypatch, unknown_type):
+    import json
+    from zoneinfo import ZoneInfo
+    from app.models.entities import BookingFolio, BookingFolioLine
+    from app.services.guest_service import folio_balance_summary
+    db, client = context
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED", "true")
+    monkeypatch.setenv("ACCOUNTING_RECEPTION_FOLIO_DETAILS_ENABLED", "true")
+    monkeypatch.setattr(reception_booking_source, "load_system_settings", lambda db: {"general": {"currency": "PHP"}})
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(ZoneInfo("Asia/Manila")).date()
+    add_map(db, "987654321", "123", "synced", now.isoformat())
+    mapping = db.query(Beds24BookingMap).filter_by(beds24_booking_id="987654321").one()
+    mapping.beds24_check_in = day.isoformat()
+    mapping.beds24_check_out = (day + timedelta(days=1)).isoformat()
+    mapping.local_booking.status = "confirmed"
+    mapping.raw_snapshot = json.dumps({"status": "confirmed", "id": 987654321, "currency": "PHP"})
+    folio = BookingFolio(booking_id=mapping.local_booking_id, folio_no="FICT-FOLIO")
+    db.add(folio); db.flush()
+    db.add_all([
+        BookingFolioLine(folio_id=folio.id, line_type="room_charge", amount=1500),
+        BookingFolioLine(folio_id=folio.id, line_type="payment", amount=800),
+        BookingFolioLine(folio_id=folio.id, line_type="refund", amount=50),
+    ])
+    db.commit()
+    def read():
+        response = client.get("/booking-mirror-list", headers={"X-Reception-Booking-Key": KEY})
+        assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+        assert len(response.json()["rows"]) == 1
+        return response.json()["rows"][0]
+    assert read()["accounting_folio_balance_php"] == "750.00"
+    with db.begin_nested() as savepoint:
+        db.add(BookingFolioLine(folio_id=folio.id, line_type=unknown_type, amount=-750))
+        db.flush()
+        db.expire(folio, ["lines"])
+        # Internal historical ledger still preserves its existing fallback;
+        # only the private Reception projection holds ambiguous evidence.
+        assert folio_balance_summary(folio)["balance"] == 0
+        result = read()
+        assert result["accounting_folio_balance_php"] is None
+        assert result["accounting_status"] == "confirmed"
+        assert result["beds24_booking_id"] == "987654321"
+        savepoint.rollback()
+    db.expire(folio, ["lines"])
+    assert read()["accounting_folio_balance_php"] == "750.00"
+    assert db.query(BookingFolioLine).count() == 3
+    # A genuinely verified zero still returns a real zero, not unavailable.
+    db.add(BookingFolioLine(folio_id=folio.id, line_type="payment", amount=750))
+    db.commit()
+    assert read()["accounting_folio_balance_php"] == "0.00"
+
+
 def test_beds24_host_link_id_only_for_exact_private_linked_numeric_source(context, monkeypatch):
     from zoneinfo import ZoneInfo
     db, client = context
