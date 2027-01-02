@@ -2012,12 +2012,21 @@ def _account_day_expected_values(db: Session, account_id: int, target_date: str)
     return round(opening_balance, 4), round(expected_in, 4), round(expected_out, 4), round(expected_closing, 4)
 
 
-def _reconciliation_for_update(db: Session, reconciliation_id: int):
+def _reconciliation_for_update(db: Session, reconciliation_id: int, *, target_account_id=None):
+    # Match canonical cash movement and count writers: account lock first,
+    # then reconciliation row. A review must read a coherent ledger snapshot
+    # and prevent a late posting from racing the close.
+    account_id = db.query(CashReconciliation.financial_account_id).filter(
+        CashReconciliation.id == int(reconciliation_id)).scalar()
+    if account_id is None:
+        raise ValueError('Cash reconciliation not found.')
+    account_ids = [account_id] if target_account_id is None else [account_id, target_account_id]
+    _lock_financial_accounts(db, account_ids)
     row = (db.query(CashReconciliation)
            .filter(CashReconciliation.id == int(reconciliation_id))
            .populate_existing().with_for_update().first())
-    if not row:
-        raise ValueError('Cash reconciliation not found.')
+    if not row or row.financial_account_id != account_id:
+        raise ValueError('Cash reconciliation changed. Refresh before continuing.')
     return row
 
 
@@ -2143,7 +2152,7 @@ def list_cash_reconciliations(
 
 
 def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: CashReconciliationCreate, username: str | None = None):
-    row = _reconciliation_for_update(db, reconciliation_id)
+    row = _reconciliation_for_update(db, reconciliation_id, target_account_id=payload.financial_account_id)
     ensure_reconciliation_editable(row)
     if row.posted_at:
         ensure_date_unlocked(db, row.posted_at, scope='bir', action='replace cash reconciliation')
@@ -2212,6 +2221,14 @@ def _require_reconciliation_review(row: CashReconciliation, db: Session, usernam
     for day in dict.fromkeys((row.reconciliation_date, row.posted_at, action_date)):
         if day:
             ensure_date_unlocked(db, day, scope='bir', action='review or close cash reconciliation')
+    # The physical observation is retained, not silently recalculated. If
+    # intervening ledger entries changed its expected opening or movements,
+    # return to the ordinary recount/edit workflow before another review.
+    expected = _account_day_expected_values(db, row.financial_account_id, row.reconciliation_date)
+    recorded = (row.opening_balance, row.expected_in, row.expected_out, row.expected_closing)
+    if (any(value is None for value in recorded) or recorded != expected
+            or row.actual_counted is None or row.variance != round(row.actual_counted - expected[3], 4)):
+        raise ValueError('Cash ledger changed after the count. Recheck the physical count and save a fresh reconciliation before review or close.')
 
 
 def approve_cash_reconciliation(db: Session, reconciliation_id: int, payload: CashflowActionPayload, username: str | None = None):
