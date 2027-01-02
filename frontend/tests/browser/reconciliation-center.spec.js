@@ -48,6 +48,9 @@ async function mockReconciliationCenter(page, { role = 'owner', unavailable = ''
         { key: 'unreconciled_cashflow_accounts', label: 'Unreconciled cash/bank accounts', severity: 'critical', passed: false, value: 3, action: 'Finish cash checks.' },
         { key: 'draft_records', label: 'Draft records', severity: 'critical', passed: true, value: 0, action: 'OK' },
         { key: 'ar_over_30_days', label: 'Overdue receivables', severity: 'warning', passed: false, value: 2, action: 'Collect.' },
+        { key: 'unposted_payroll_periods', label: 'Unposted payroll', severity: 'warning', passed: true, value: 0, action: 'OK' },
+        { key: 'ap_over_30_days', label: 'Overdue payables', severity: 'warning', passed: true, value: 0, action: 'OK' },
+        { key: 'low_stock_items', label: 'Low stock', severity: 'info', passed: true, value: 0, action: 'OK' },
       ],
     } };
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
@@ -130,4 +133,54 @@ test('unavailable linkage audit never appears as a clean zero and refresh recove
   await page.getByRole('button', { name: 'Refresh checks' }).click();
   await expect(section.getByText('Existing local record links')).toBeVisible();
   await expect(section.getByText('2', { exact: true }).first()).toBeVisible();
+});
+
+
+test('malformed successful source responses are unavailable, not false zero exceptions', async ({ page }) => {
+  await mockReconciliationCenter(page);
+  let broken = true;
+  const checks = [
+    ['draft_records','critical'], ['unreconciled_cashflow_accounts','critical'],
+    ['unposted_payroll_periods','warning'], ['ar_over_30_days','warning'],
+    ['ap_over_30_days','warning'], ['low_stock_items','info'],
+  ].map(([key,severity])=>({key,severity,label:key,action:'OK',value:0,passed:true}));
+  const sources = {
+    '/api/reports/journal-linkage-review': [
+      {review_summary:{missing_journal_links:0}},
+      {review_summary:{missing_journal_links:0,never_reviewed:0,evidence_recorded:0}},
+    ],
+    '/api/cashflow/summary': [{summary_cards:{}},{summary_cards:{unreconciled_accounts:0}}],
+    '/api/integration-review/summary': [{needs_review:null},{needs_review:0}],
+    '/api/reports/management': [
+      {close_readiness:{checks:checks.slice(0,1)}}, {close_readiness:{checks}},
+    ],
+    '/api/integration-review/accepted-linkage-audit': [
+      {total_accepted:3,verified_record_links:0,needs_review:0,reference_only:0,reversed_targets:0,findings:[]},
+      {total_accepted:0,verified_record_links:0,needs_review:0,reference_only:0,reversed_targets:0,findings:[]},
+    ],
+  };
+  for(const [path,values] of Object.entries(sources)){
+    await page.route('**'+path+'*', route=>route.fulfill({status:200,contentType:'application/json',
+      body:JSON.stringify(values[broken?0:1])}));
+  }
+  await page.goto('/reconciliation-center');
+  await expect(page.getByText('0 / 4')).toBeVisible();
+  for(const title of ['Investigate historical journal links','Complete cash and account reconciliation',
+      'Review connected financial events','Clear period-close blockers']){
+    const card=page.getByRole('article').filter({hasText:title});
+    await expect(card.getByText('Unavailable')).toBeVisible();
+    await expect(card.locator('.control-center-count strong')).toHaveText('—');
+  }
+  const linkage=page.getByRole('region',{name:'Accepted record linkage audit'});
+  await expect(linkage.getByText('Record-link verification unavailable.',{exact:false})).toBeVisible();
+  await expect(linkage.getByText('Existing local record links')).toHaveCount(0);
+  broken=false;
+  await page.getByRole('button',{name:'Refresh checks'}).click();
+  await expect(page.getByText('4 / 4')).toBeVisible();
+  for(const title of ['Investigate historical journal links','Complete cash and account reconciliation',
+      'Review connected financial events','Clear period-close blockers']){
+    await expect(page.getByRole('article').filter({hasText:title}).locator('.control-center-count strong')).toHaveText('0');
+  }
+  await expect(linkage.getByText('Existing local record links')).toBeVisible();
+  await expect(linkage.getByText('0',{exact:true}).first()).toBeVisible();
 });
