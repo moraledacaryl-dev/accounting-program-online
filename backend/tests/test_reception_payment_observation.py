@@ -176,6 +176,48 @@ def test_existing_source_exact_reference_holds_and_only_exact_link(context):
     assert db.query(MoneyTransaction).count()==2
 
 
+
+@pytest.mark.parametrize('conflict',['ledger_alias','duplicate_observation'])
+def test_owner_existing_link_holds_non_unique_original_credit(context,conflict):
+    db,_=context
+    original=MoneyTransaction(direction='in',financial_account_id=501,amount=250.25,
+        module='rooms',transaction_date='2026-12-26',payment_method='gcash',
+        reference_no='G-TEST-01',status='posted')
+    db.add(original);db.commit()
+    actor={'id':11}
+    app=FastAPI()
+    app.include_router(api.router,prefix='/reception-payment-observations')
+    app.dependency_overrides[get_current_user]=lambda:SimpleNamespace(id=actor['id'])
+    app.dependency_overrides[get_db]=lambda:db
+    path='/reception-payment-observations'
+    with TestClient(app) as c:
+        c.headers['X-Payment-Operator']='11'
+        submitted=c.post(path+'/submit',json=payload().model_dump(mode='json'))
+        assert submitted.status_code==200 and submitted.json()['status']=='discrepancy'
+        oid=submitted.json()['id']
+        if conflict=='ledger_alias':
+            db.add(MoneyTransaction(direction='in',financial_account_id=502,amount=10,
+                transaction_date='2026-12-25',payment_method='bank_transfer',
+                reference_no='g test 01',status='posted'))
+            db.commit()
+        else:
+            actor['id']=14
+            c.headers['X-Payment-Operator']='14'
+            duplicate=c.post(path+'/submit',json=payload(payment_date=date(2026,12,25),
+                issuer_receipt_no='R-OTHER-02').model_dump(mode='json'))
+            assert duplicate.status_code==200 and duplicate.json()['status']=='discrepancy'
+        actor['id']=12
+        c.headers['X-Payment-Operator']='12'
+        before=(db.query(MoneyTransaction).count(),db.query(Observation).count(),db.query(ReceptionPaymentDecision).count())
+        result=c.post(f'{path}/owner/{oid}/review',json=decision(action='link_existing',
+            existing_transaction_id=original.id).model_dump(mode='json'))
+        assert result.status_code==409 and 'Another ledger entry or observation' in result.json()['detail']
+        detail=c.get(f'{path}/owner/{oid}').json()
+        assert detail['status']=='discrepancy' and detail['revision']==1
+        assert not detail['review_history']
+        assert before==(db.query(MoneyTransaction).count(),db.query(Observation).count(),db.query(ReceptionPaymentDecision).count())
+
+
 def test_cross_date_duplicate_hold_no_amount_only_match(context):
     db,_=context
     first=svc.submit_observation(db,11,payload())
