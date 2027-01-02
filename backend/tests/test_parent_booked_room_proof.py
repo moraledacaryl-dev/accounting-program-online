@@ -56,6 +56,30 @@ def test_distinct_physical_units_and_combined_mapping():
     for item in [booking(5,sub="waitlist"),{**booking(6),"roomQty":2},{**booking(7),"propertyId":999}]:
         with pytest.raises(proof.ProofUnavailable): proof._project_item(item,PROPERTY,DAY)
 
+@pytest.mark.parametrize("status_code", [
+    "cancelled", " CANCELED ", "noShow", "cancelledByGuest", "blackout", "waitlist", "nonPayment",
+])
+def test_provider_proof_holds_explicit_negative_secondary_status(monkeypatch, status_code):
+    now = datetime(2026, 12, 29, 9, tzinfo=timezone.utc)
+    monkeypatch.setattr(proof, "_now", lambda: now)
+    reviewed = {"11": {"unit_id": "1", "local_room_id": 101, "kind": "physical"}}
+    evidence = {"map_fingerprint": "a" * 64, "catalog_fingerprint": "b" * 64}
+    cfg = {"room_map_by_room_id": {"11": 101}}
+    def get(items):
+        monkeypatch.setattr(proof, "_get", lambda *args: payload(items))
+        return proof.pull("fictional", PROPERTY, reviewed, evidence, cfg, now=now)
+    assert get([booking(1)])["physical_ids"] == [101]
+    # A complete page can prove zero for a consistently cancelled booking.
+    assert get([{**booking(1, status="cancelled"), "statusCode": status_code}])["physical_ids"] == []
+    # Do not let contradictory optional status evidence become a count or
+    # a guessed zero even when another confirmed room is still in the page.
+    with pytest.raises(proof.ProofUnavailable, match="Contradictory booking status"):
+        get([booking(1), {**booking(2), "statusCode": status_code}])
+    # A positive or unrecognized optional code is not used to create bookings.
+    assert get([{**booking(1, status="request"), "statusCode": "confirmed"}])["physical_ids"] == []
+    assert get([{**booking(1), "statusCode": 1}])["physical_ids"] == [101]
+
+
 def test_paged_drift_and_duplicate_fail_closed(monkeypatch):
     monkeypatch.setattr(proof,"_get",lambda path,token,params,deadline:payload([booking(1)],count=2,next=dict(params)["page"]==1))
     with pytest.raises(proof.ProofUnavailable):proof._pages("fictional",PROPERTY,DAY,1e30)
