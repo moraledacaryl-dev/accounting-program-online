@@ -39,6 +39,8 @@ def create_training_app(root: Path, *, guard_network: bool = True):
     store = Store(root)
     from training.prelesson import Prelesson
     prelesson=Prelesson(root,BY_ID,store.connect)
+    from training.orientation import OrientationMedia
+    orientation = OrientationMedia(root)
     # Training-only simulated connection uses no real key, URL or network.
     # The business boundary denies every service route even with a learned key.
     from app.api import breakfast_entitlement as breakfast_api
@@ -163,7 +165,12 @@ def create_training_app(root: Path, *, guard_network: bool = True):
         else:videos.pop(BREAKFAST_PREVIEW_ID,None)
         return {"version": VERSION, "roles": ROLE_NAMES, "paths":paths,
             "lessons": [public_lesson(lesson,include_steps=False) for lesson in lessons], "capstones": CAPSTONES,
-            "environment": "isolated-training", "modules": MODULES,"videos":videos,"breakfast_preview_unlocked":unlocked}
+            "environment": "isolated-training", "modules": MODULES,"videos":videos,"breakfast_preview_unlocked":unlocked,
+            "orientation":orientation.metadata(learner)}
+
+    @router.get("/orientation-video")
+    def orientation_video(request: Request, rev: str):
+        return orientation.video(identity(request), rev)
 
     def assigned_video(request,lesson_id):
         learner=identity(request)

@@ -107,6 +107,12 @@ export default function TrainingPage() {
     {catalogue && profile && <>
       <section className="training-overview"><div><p className="training-eyebrow">{activePath?.title || catalogue.roles[profile.learner.role]}</p><h1>Welcome back, {profile.learner.name}.</h1><p>Continue your next task below.</p></div><div className="training-progress"><strong>{completed} / {assigned.length}</strong><span>skills demonstrated independently</span><progress aria-label="Training progress" value={completed} max={Math.max(1, assigned.length)}/></div></section>
       <section className="training-next"><div><span>Your next step</span><h2>{profile.attempt?.status === "active" ? profile.lesson?.title : next?.title || "Review your training"}</h2><p>{profile.attempt?.status === "active" ? "Your saved practice is ready to continue." : "Read the task, then start practising."}</p></div>{profile.attempt?.status === "active" && profile.lesson ? <Link className="training-primary" href={profile.lesson.route}>Continue practice →</Link> : next ? <button className="training-primary" onClick={() => setSelected(next)}>Continue training →</button> : <Link className="training-primary" href="/training/assessments">Open final checks →</Link>}</section>
+      {role === 'front_desk' && profile.learner.path_id === 'role-front_desk' && catalogue.orientation && <section className="training-reference" aria-label="Start Here video">
+        <details><summary>Start Here: using Accounting Training</summary>
+          <p>This tour shows how to find your lessons and practise. It is optional and does not count towards your assessment. Practice account names are fictional and may differ from the current live cash boxes.</p>
+          <video controls playsInline preload="metadata" style={{width:"100%",maxHeight:"45vh"}} src={"/api/training/orientation-video?rev="+encodeURIComponent(catalogue.orientation.revision)} aria-label="Front Desk training navigation tutorial"/>
+        </details>
+      </section>}
       <p className="training-final-link"><Link href="/training/assessments">Module and duty-course final checks →</Link></p>
       {readiness && <section className="training-reference" aria-label="Live work readiness">
         <details>
