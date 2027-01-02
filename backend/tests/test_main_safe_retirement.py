@@ -132,13 +132,13 @@ def test_configured_receiving_or_daily_cash_account_is_not_retired(ctx, monkeypa
 
 
 def test_retired_account_rejects_new_movements_counts_and_templates(ctx):
-    db, safe_id, other_id, _, client = ctx
+    db, safe_id, other_id, actor, client = ctx
     assert retire(client, safe_id).status_code == 200
     attempts = [
         lambda: create_money_transaction(db, MoneyTransactionCreate(direction='in', financial_account_id=safe_id, amount=1, status='draft')),
         lambda: create_transfer(db, AccountTransferCreate(from_account_id=other_id, to_account_id=safe_id, amount=1)),
         lambda: create_transfer(db, AccountTransferCreate(from_account_id=safe_id, to_account_id=other_id, amount=1, allow_overdraw=True)),
-        lambda: create_cash_reconciliation(db, CashReconciliationCreate(financial_account_id=safe_id, reconciliation_date='2026-12-28', actual_counted=0)),
+        lambda: create_cash_reconciliation(db, CashReconciliationCreate(financial_account_id=safe_id, reconciliation_date='2026-12-28', actual_counted=0), username=actor.username),
         lambda: create_template(db, CashflowTemplateCreate(name='Fictional invalid template', direction='in', default_account_id=safe_id)),
     ]
     for attempt in attempts:

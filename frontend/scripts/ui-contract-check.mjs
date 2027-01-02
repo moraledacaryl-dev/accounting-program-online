@@ -53,6 +53,10 @@ if (!roomFolios.includes("canManageFolios = can('folios.manage')")) failures.pus
 if (!roomFolios.includes('canManageFolios && canViewBookings ? fetchBookings()') || !roomFolios.includes('canManageFolios && canViewGuests ? fetchGuests')) failures.push('Room Folios must not fetch booking/guest dependencies for read-only folio users');
 if (!roomFolios.includes('Read-only folio access')) failures.push('Room Folios must render an explicit read-only state');
 
+const dailyCashForm = fs.readFileSync(path.join(root, 'components/cashflow/DailyCashForm.js'), 'utf8');
+if (/<option\s+value=['"](?:reviewed|closed|reversed)['"]/.test(dailyCashForm)) failures.push('Daily Cash count submissions must leave review, close and reversal to separate actions');
+if (!dailyCashForm.includes('A different named user reviews or closes it in Approvals.')) failures.push('Daily Cash count form must explain independent review');
+
 const visualClosure = fs.readFileSync(path.join(root, 'app/visual-closure.css'), 'utf8');
 const layout = fs.readFileSync(path.join(root, 'app/layout.js'), 'utf8');
 const visualClosureImport = "import './visual-closure.css';";

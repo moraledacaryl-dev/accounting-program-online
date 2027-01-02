@@ -22,6 +22,7 @@ from app.services.cashflow_service import create_cash_reconciliation
 from app.services.guest_service import folio_balance_summary, set_folio_status
 
 USER = SimpleNamespace(username='regression-reviewer', role='owner')
+COUNTER = SimpleNamespace(username='regression-counter', role='owner')
 
 
 @pytest.fixture
@@ -40,14 +41,22 @@ def reconciliation_payload(db, **changes):
     db.commit()
     return CashReconciliationCreate(financial_account_id=account.id,
         reconciliation_date='2026-11-01', shift_name='day', actual_counted=0,
-        status='closed', notes='Original close',
+        status='counted', notes='Original close',
         lines=[{'line_label': 'Original count', 'amount': 0}], **changes)
+
+
+def create_closed_reconciliation(db, payload):
+    counted = reconciliations.add_reconciliation(payload, db=db, user=COUNTER)
+    assert counted['status'] == 'counted'
+    reviewed = reconciliations.approve_reconciliation(counted['id'], CashflowActionPayload(), db=db, user=USER)
+    assert reviewed['status'] == 'reviewed'
+    return reconciliations.close_reconciliation(counted['id'], CashflowActionPayload(), db=db, user=USER)
 
 
 @pytest.mark.parametrize('entrypoint', ['post', 'put', 'legacy_service'])
 def test_closed_reconciliation_cannot_be_overwritten(db, entrypoint):
     payload = reconciliation_payload(db)
-    original = reconciliations.add_reconciliation(payload, db=db, user=USER)
+    original = create_closed_reconciliation(db, payload)
     attempted = payload.model_copy(update={'status': 'counted', 'actual_counted': 99,
                                            'notes': 'Overwrite', 'lines': []})
     if entrypoint == 'legacy_service':
@@ -64,6 +73,7 @@ def test_closed_reconciliation_cannot_be_overwritten(db, entrypoint):
     db.expire_all()
     row = db.get(CashReconciliation, original['id'])
     assert row.status == 'closed' and row.locked_at
+    assert row.counted_by == COUNTER.username and row.approved_by == USER.username
     assert float(row.actual_counted) == 0
     assert row.notes == 'Original close'
     assert [line.line_label for line in row.lines] == ['Original count']
@@ -71,14 +81,15 @@ def test_closed_reconciliation_cannot_be_overwritten(db, entrypoint):
 
 def test_reversed_reconciliation_can_be_corrected_and_closed_again(db):
     payload = reconciliation_payload(db)
-    original = reconciliations.add_reconciliation(payload, db=db, user=USER)
+    original = create_closed_reconciliation(db, payload)
     reconciliations.reverse_reconciliation(original['id'], CashflowActionPayload(reason='Recount'), db=db, user=USER)
     corrected = reconciliations.edit_reconciliation(original['id'], payload.model_copy(update={
         'status': 'counted', 'actual_counted': 25, 'notes': 'Documented variance',
-    }), db=db, user=USER)
+    }), db=db, user=COUNTER)
     assert corrected['status'] == 'counted' and corrected['actual_counted'] == 25
     closed = reconciliations.close_reconciliation(original['id'], CashflowActionPayload(), db=db, user=USER)
     assert closed['status'] == 'closed' and closed['locked_at']
+    assert closed['counted_by'] == COUNTER.username and closed['approved_by'] == USER.username
 
 
 def make_folio(db, status='settled'):
