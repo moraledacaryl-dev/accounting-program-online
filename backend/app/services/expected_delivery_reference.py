@@ -382,6 +382,20 @@ def _verified_journal(db,journal):
         return False
     return True
 
+def _cod_accepted_reports(db, delivery_id, *, lock=False):
+    # One immutable COD payment report is expected per delivery. Serialize
+    # reference decisions across distinct original payment rows as well as
+    # identical ones; locking the payment row alone cannot prevent two
+    # different reports for the same delivery both becoming accepted.
+    if lock and db.get_bind().dialect.name=='postgresql':
+        lock_id=int.from_bytes(hashlib.sha256(('cod-delivery:'+delivery_id).encode()).digest()[:8],byteorder='big',signed=True)
+        db.execute(text('SELECT pg_advisory_xact_lock(:key)'),{'key':lock_id})
+    reports=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.source_app=='inventory',
+        IntegrationReviewItem.source_entity_type=='expected_delivery_cod_payment',
+        IntegrationReviewItem.status=='accepted').all()
+    return [report for report in reports if loads(report.proposed_links_json).get('delivery_id')==delivery_id]
+
+
 def preview_delivery(db,row,*,lock=False):
     """Match conservative exact original reference; never write ledger records."""
     data=loads(row.payload_json).get('data') or {}
@@ -427,12 +441,17 @@ def preview_delivery(db,row,*,lock=False):
             if matches:
                 return {**result,'status':'refund_record_discrepancy','message':'Refund reference is ambiguous or its existing accounting record differs. Review Cash Ledger, not a new receipt.'}
         return result
+    if event in {COD_PAYMENT,COD_RECEIVED}:
+        reports=_cod_accepted_reports(db,links['delivery_id'],lock=lock)
+        if event==COD_PAYMENT and any(report.id!=row.id for report in reports):
+            return {'status':'cod_review_required','can_link':False,
+                    'message':'Another accepted COD payment report belongs to this delivery. Resolve competing original payments; no reference may be linked twice.'}
     if event==COD_RECEIVED:
-        reports=db.query(IntegrationReviewItem).filter(IntegrationReviewItem.source_app=='inventory',
-                    IntegrationReviewItem.source_entity_type=='expected_delivery_cod_payment',IntegrationReviewItem.status=='accepted').all()
-        report=next((r for r in reports if loads(r.proposed_links_json).get('delivery_id')==links.get('delivery_id')),None)
-        if not report:
-            return {'status':'cod_review_required','message':'COD receipt remains separate; owner must first link a verified actual COD payment report. No payable or payment from receiving.','can_link':False}
+        if len(reports)!=1:
+            return {'status':'cod_review_required','can_link':False,
+                    'message':('Multiple accepted COD payment reports belong to this delivery. Resolve competing original payments before linking a receipt.' if reports else
+                               'COD receipt remains separate; owner must first link a verified actual COD payment report. No payable or payment from receiving.')}
+        report=reports[0]
         proof=preview_delivery(db,report,lock=lock)
         if proof.get('status')!='linked_cod_payment':
             return {'status':'cod_review_required','message':'The linked COD payment report no longer verifies. Investigate original payment.','can_link':False}
