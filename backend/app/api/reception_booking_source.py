@@ -22,7 +22,7 @@ from app.models.entities import Beds24BookingMap, Booking, BookingFolio
 from app.services.beds24_service import load_beds24_settings
 from app.services.reception_room_catalog import cached_room_catalog
 from app.services.parent_room_registry import read_parent_registry
-from app.services.guest_service import folio_balance_summary
+from app.services.guest_service import folio_balance_summary, POSITIVE_FOLIO_TYPES, NEGATIVE_FOLIO_TYPES
 from app.services.system_settings_service import load_system_settings
 from app.services.reception_room_state_coverage import room_state_coverage
 
@@ -204,7 +204,13 @@ def _accounting_folio_details(booking, raw, currency):
     if len(folios) != 1 or folios[0].booking_id != booking.id or not folios[0].lines:
         return result
     try:
-        if any(line.amount is None or not math.isfinite(float(line.amount)) for line in folios[0].lines):
+        # The internal legacy ledger intentionally treats unrecognized line
+        # types as charges. That fallback cannot establish a remotely usable
+        # payment balance: it can turn an unknown credit/adjustment into a
+        # fabricated zero due. Require an explicit known type for every line.
+        known_types = POSITIVE_FOLIO_TYPES | NEGATIVE_FOLIO_TYPES
+        if any(not isinstance(line.line_type, str) or line.line_type.strip().lower() not in known_types
+               or line.amount is None or not math.isfinite(float(line.amount)) for line in folios[0].lines):
             return result
         balance = folio_balance_summary(folios[0]).get("balance")
         if not isinstance(balance, bool) and balance is not None and math.isfinite(balance) and abs(balance) <= 1_000_000:
