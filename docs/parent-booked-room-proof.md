@@ -24,7 +24,9 @@ fetches all six status classes, disables guests, invoice/info items and group
 payload, and independently applies arrival <= day < departure. Confirmed/new
 bookings only, canceled/no-show/non-booked requests/inquiries/blackouts
 excluded; ambiguous allotment/waitlist/nonpayment or unmapped active
-booking fails the entire proof. Next-day and checkout-day-only rows never
+booking fails the entire proof. A confirmed/new row with an explicit negative
+textual secondary statusCode also holds the entire proof because the signals
+conflict; optional statusCode never creates a booking. Next-day and checkout-day-only rows never
 count. Physical unit IDs are deduplicated, verified combined bookings expand
 through the reviewed graph. Zero only on a complete valid upstream page set
 plus complete catalog. If multiple pages, two complete reads must agree.
