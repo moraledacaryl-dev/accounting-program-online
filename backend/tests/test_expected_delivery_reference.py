@@ -183,6 +183,49 @@ def test_cod_actual_report_owner_link_and_separate_receipt_no_new_payment(db,mon
     assert other['delivery_reconciliation']['status']=='payment_already_allocated'
 
 
+
+def test_cod_competing_payment_reports_cannot_become_two_originals(db):
+    import json
+    first_tx=original(db,ref='FICT-COD-FIRST')
+    second_tx=original(db,ref='FICT-COD-SECOND')
+    delivery=uid()
+    receipt=intake(db,payload(delivery,qty='2',mode='cod'))
+    first=intake(db,cod_report(delivery,'FICT-COD-FIRST'))
+    second=intake(db,cod_report(delivery,'FICT-COD-SECOND'))
+    assert first['delivery_reconciliation']['status']==second['delivery_reconciliation']['status']=='matched_cod_payment'
+    before=counts(db)
+    result=accept_item(db,first['id'],IntegrationReviewDecision(original_payment_id=first_tx.id),'owner')
+    assert result['delivery_reconciliation']['status']=='linked_cod_payment'
+    accept_item(db,receipt['id'],IntegrationReviewDecision(original_payment_id=first_tx.id),'owner')
+    second_row=db.get(IntegrationReviewItem,second['id'])
+    assert preview_delivery(db,second_row)['status']=='cod_review_required'
+    with pytest.raises(ValueError,match='Another accepted COD payment report'):
+        accept_item(db,second['id'],IntegrationReviewDecision(original_payment_id=second_tx.id),'owner')
+    db.rollback()
+    assert db.get(IntegrationReviewItem,second['id']).status=='ready_for_review'
+    assert preview_delivery(db,db.get(IntegrationReviewItem,receipt['id']))['status']=='linked_cod_receipt'
+    assert counts(db)==before
+    # Simulate previously accepted competing documentary evidence in isolation.
+    # The earlier implementation selected the first report arbitrarily; both
+    # accepted links and their shared receipt must now become review-required.
+    second_row=db.get(IntegrationReviewItem,second['id'])
+    previous=second['delivery_reconciliation']
+    with db.begin_nested() as savepoint:
+        second_row.status='accepted'
+        second_row.validation_json=json.dumps({'delivery_reconciliation':{
+            **previous,'status':'linked_cod_payment','can_link':False}})
+        db.flush()
+        for review_id in (first['id'],second['id'],receipt['id']):
+            proof=preview_delivery(db,db.get(IntegrationReviewItem,review_id))
+            assert proof['status']=='cod_review_required' and proof['can_link'] is False
+        savepoint.rollback()
+    assert preview_delivery(db,db.get(IntegrationReviewItem,receipt['id']))['status']=='linked_cod_receipt'
+    # A payment for another delivery is unaffected.
+    third=intake(db,cod_report(uid(),'FICT-COD-SECOND'))
+    assert third['delivery_reconciliation']['status']=='matched_cod_payment'
+    assert counts(db)==before
+
+
 def test_cod_missing_reference_and_mismatch_stay_nonposting(db):
     original(db)
     item=intake(db,cod_report(uid(),None))
