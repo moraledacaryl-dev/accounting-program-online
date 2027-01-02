@@ -14,7 +14,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.business_clock import business_today
@@ -301,21 +301,30 @@ def project(row,owner=False):
         data['reviewer']=review['reviewer'] if review else None
     return data
 
-def duplicate(db,receipt,exclude=None):
-    q=select(MoneyTransaction.id).where(func.upper(func.trim(MoneyTransaction.reference_no))==receipt)
+def duplicate(db,receipt,exclude=None,*,lock=False):
+    from app.services.reception_payment_observation import _normalized_column
+    # Case/separator variants of the same receipt are conflicting evidence,
+    # not another cash entry. Serialize manual intake decisions across drawers
+    # using the normalized identity, while read-only source checks stay read-only.
+    normalized=re.sub(r'[^A-Za-z0-9]','',receipt).upper()
+    if not normalized:
+        return True
+    if lock and db.get_bind().dialect.name=='postgresql':
+        lock_id=int.from_bytes(hashlib.sha256(('daily-cash:'+normalized).encode()).digest()[:8],byteorder='big',signed=True)
+        db.execute(text('SELECT pg_advisory_xact_lock(:key)'),{'key':lock_id})
+    q=select(MoneyTransaction.id).where(_normalized_column(MoneyTransaction.reference_no)==normalized)
     if exclude is not None:
         q=q.where(MoneyTransaction.id!=exclude)
     # A submitted online receipt is evidence, not money; nevertheless its
     # reference must hold any duplicate physical-cash entry/review. Check even
     # with the online feature disabled: disabling intake does not erase evidence.
-    normalized=re.sub(r'[^A-Za-z0-9]','',receipt).upper()
     observed=select(ReceptionPaymentObservation.id).where(or_(
         ReceptionPaymentObservation.normalized_receipt_no==normalized,
         ReceptionPaymentObservation.normalized_online_reference==normalized,
         ReceptionPaymentObservation.normalized_credit_reference==normalized,
     )).limit(1)
     return (db.execute(q.limit(1)).scalar_one_or_none() is not None or
-            db.execute(select(AccountTransfer.id).where(func.upper(func.trim(AccountTransfer.reference_no))==receipt).limit(1)).scalar_one_or_none() is not None or
+            db.execute(select(AccountTransfer.id).where(_normalized_column(AccountTransfer.reference_no)==normalized).limit(1)).scalar_one_or_none() is not None or
             db.execute(observed).scalar_one_or_none() is not None)
 
 def own_scope(db,scope,user):
@@ -371,7 +380,7 @@ def submit(db,scope,user,payload):
                 and Decimal(str(existing.amount))==payload.amount and existing.reference_no==payload.receipt_no):
             return project(existing)
         fail(409,'Receipt already recorded or changed. Ask the owner to review.')
-    if duplicate(db,payload.receipt_no):
+    if duplicate(db,payload.receipt_no,lock=True):
         fail(409,'Receipt exists. Ask the owner to check the original record.')
     direction='in' if CATEGORY[payload.category][0]=='Intake' else 'out'
     try:
@@ -449,7 +458,7 @@ def owner_review(db,scope,user,transaction_id,payload):
         mapping=category(db,scope,meta['category'])
         if (row.module,row.category,row.subcategory,row.level3_item)!=tuple(mapping[k] for k in ('module','category','bucket','item')):
             fail(409,'Original category mapping changed. Hold for review.')
-        if duplicate(db,row.reference_no,exclude=row.id):
+        if duplicate(db,row.reference_no,exclude=row.id,lock=True):
             fail(409,'Another record uses this receipt. Reconcile the original first.')
         if row.direction=='out' and Decimal(str(locked_account.current_balance or 0))<Decimal(str(row.amount)):
             fail(409,'Insufficient recorded cash. Reconcile before approval.')

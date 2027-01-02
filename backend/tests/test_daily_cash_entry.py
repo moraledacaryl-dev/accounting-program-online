@@ -162,6 +162,43 @@ def test_online_evidence_hold_before_cash_submission(ctx,monkeypatch):
     assert client.post(PATH+'/submit',json=entry(receipt_no='FICT-REC-2'),headers=h(11)).status_code==200
 
 
+
+@pytest.mark.parametrize('alias', ['FICT REC 1','fict.rec.1','FICT/REC/1'])
+def test_manual_cash_receipt_alias_cannot_create_second_pending_entry(ctx,alias):
+    db,client,state,_=ctx
+    first=client.post(PATH+'/submit',json=entry(),headers=h(11))
+    assert first.status_code==200
+    same=client.post(PATH+'/submit',json=entry(),headers=h(11))
+    assert same.status_code==200 and same.json()['id']==first.json()['id']
+    alias_result=client.post(PATH+'/submit',json=entry(receipt_no=alias),headers=h(11))
+    assert alias_result.status_code==409,alias_result.text
+    assert db.query(MoneyTransaction).count()==1
+    assert db.get(FinancialAccount,21).current_balance==100
+    assert client.post(PATH+'/submit',json=entry(receipt_no='FICT-REC-2'),headers=h(11)).status_code==200
+
+
+@pytest.mark.parametrize('kind',['ledger','transfer'])
+def test_late_normalized_reference_conflict_holds_manual_cash_approval(ctx,kind):
+    db,client,state,_=ctx
+    first=client.post(PATH+'/submit',json=entry(),headers=h(11))
+    assert first.status_code==200,first.text
+    pending=db.get(MoneyTransaction,first.json()['id'])
+    if kind=='ledger':
+        db.add(MoneyTransaction(transaction_date=business_today(),direction='in',financial_account_id=22,
+            amount=10,reference_no='FICT.REC.1',status='posted'))
+    else:
+        db.add(AccountTransfer(transfer_date=business_today(),from_account_id=22,to_account_id=21,
+            amount=10,reference_no='FICT REC 1',status='posted'))
+    db.commit()
+    state['id']=1
+    proof={'decision':'approve','receipt_no':'FICT-REC-1','amount':'450.00',
+        'reason':'Independent fictional check','pool_adults':3,'pool_children':0}
+    result=client.post(PATH+'/owner/'+str(pending.id)+'/review',json=proof,headers=h(1))
+    assert result.status_code==409 and 'Another record' in result.json()['detail']
+    assert db.get(MoneyTransaction,pending.id).status=='pending_approval'
+    assert db.get(FinancialAccount,21).current_balance==100
+
+
 def test_online_evidence_hold_at_cash_approval(ctx):
     db,client,state,_=ctx
     pending=client.post(PATH+'/submit',json=entry(),headers=h(11))
