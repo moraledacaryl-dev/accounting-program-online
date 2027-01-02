@@ -130,6 +130,31 @@ def test_mapping_drift_or_existing_receipt_fails_closed(ctx):
     db.get(FinancialAccount,21).code='CHANGED';db.commit()
     assert client.post(PATH+'/submit',json=entry(receipt_no='different'),headers=h(11)).status_code==503
 
+
+@pytest.mark.parametrize('change', [
+    {'direction':'out'}, {'payment_method':'gcash'}, {'external_id':'FICT-CHANGED-IDENTITY'},
+    {'posted_at':'2026-12-27'}, {'approved_by':'fictional-owner'},
+])
+def test_changed_pending_manual_receipt_cannot_post_wrong_direction_or_tender(ctx,change):
+    db,client,state,_=ctx
+    # Choose small receipts so an erroneous money-out would otherwise pass
+    # the available balance guard, rather than merely failing for no cash.
+    first=client.post(PATH+'/submit',json=entry(amount='50.00'),headers=h(11))
+    assert first.status_code==200,first.text
+    row=db.get(MoneyTransaction,first.json()['id'])
+    for key,value in change.items():setattr(row,key,value)
+    db.commit()
+    state['id']=1
+    proof={'decision':'approve','receipt_no':'FICT-REC-1','amount':'50.00',
+        'reason':'Independent original fictional receipt checked','pool_adults':3,'pool_children':0}
+    assert client.get(PATH+'/today',headers=h(1)).json()['entries'][0]['type']=='Intake'
+    result=client.post(PATH+'/owner/'+str(row.id)+'/review',json=proof,headers=h(1))
+    assert result.status_code==409 and 'Original cash receipt direction or source evidence' in result.json()['detail']
+    assert db.get(MoneyTransaction,row.id).status=='pending_approval'
+    assert db.get(FinancialAccount,21).current_balance==100
+    assert db.query(MoneyTransaction).count()==1
+
+
 def test_generic_cashflow_cannot_bypass_pending_review(ctx):
     db,client,state,_=ctx
     row=client.post(PATH+'/submit',json=entry(),headers=h(11)).json()
