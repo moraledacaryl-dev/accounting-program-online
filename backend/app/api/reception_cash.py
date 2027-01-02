@@ -143,13 +143,37 @@ def sum_for(model, direction_filter, date_filter):
             .scalar_subquery())
 
 
+def invalid_calendar_date(column):
+    """Strict Gregorian YYYY-MM-DD, using portable SQL string operations."""
+    digits = tuple(str(n) for n in range(10))
+    year = func.substr(column, 1, 4)
+    month = func.substr(column, 6, 2)
+    day = func.substr(column, 9, 2)
+    # No database date casts: malformed values must remain a controlled hold,
+    # not a PostgreSQL conversion error or SQLite's date normalization.
+    multiples_of_four = tuple(f"{n:02}" for n in range(0, 100, 4))
+    century = func.substr(year, 1, 2)
+    suffix = func.substr(year, 3, 2)
+    leap = and_(suffix.in_(multiples_of_four), or_(suffix != "00", century.in_(multiples_of_four)))
+    last_day = case(
+        (month == "02", case((leap, "29"), else_="28")),
+        (month.in_(("04", "06", "09", "11")), "30"),
+        else_="31",
+    )
+    return or_(
+        column.is_(None), func.length(column) != 10, ~column.like("____-__-__"),
+        *(~func.substr(column, position, 1).in_(digits) for position in (1, 2, 3, 4, 6, 7, 9, 10)),
+        year == "0000", ~month.in_(tuple(f"{n:02}" for n in range(1, 13))),
+        day < "01", day > last_day,
+    )
+
+
 def invalid_dated_rows(model, account_filter, date_column, extra_invalid):
-    # Posted ledger effects without even an ISO-shaped date are not safely
-    # attributable to a period. Hold rather than silently omit them.
+    # Posted ledger effects with malformed or impossible business dates cannot
+    # safely be attributed to a period. Hold rather than silently include/omit.
     invalid = or_(
         model.amount.is_(None), model.amount < 0,
-        date_column.is_(None), func.length(date_column) != 10,
-        ~date_column.like("____-__-__"), extra_invalid,
+        invalid_calendar_date(date_column), extra_invalid,
     )
     return (select(func.count()).select_from(model)
             .where(account_filter, _cash_ledger_effect_filter(model), invalid)
