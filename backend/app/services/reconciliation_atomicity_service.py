@@ -7,6 +7,7 @@ from app.schemas.cashflow import CashReconciliationCreate
 from app.services.bir_service import ensure_date_unlocked
 from app.services.cashflow_service import (
     _account_day_expected_values,
+    _lock_financial_accounts,
     _as_float,
     _count_submission_status,
     _safe_date,
@@ -30,9 +31,7 @@ def create_cash_reconciliation_uncommitted(
     recon_status = _count_submission_status(payload.status, username)
     ensure_default_financial_accounts(db)
 
-    account = db.get(FinancialAccount, int(payload.financial_account_id))
-    if not account:
-        raise ValueError('financial_account_id not found.')
+    account = _lock_financial_accounts(db, [payload.financial_account_id])[payload.financial_account_id]
     payload.validate_denomination_account(account)
 
     recon_date = _safe_date(payload.reconciliation_date)

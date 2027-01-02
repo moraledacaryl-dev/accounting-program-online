@@ -10,15 +10,15 @@ from app.db.database import Base
 from app.models.entities import (
     Asset, AssetDepreciationLog, AssetDisposalLog, Booking, BookingFolio,
     BookingFolioLine, CashReconciliation, FinancialAccount, JournalEntry,
-    JournalLine, Record,
+    JournalLine, Record, MoneyTransaction,
 )
-from app.schemas.cashflow import CashReconciliationCreate, CashflowActionPayload
+from app.schemas.cashflow import CashReconciliationCreate, CashflowActionPayload, MoneyTransactionCreate
 from app.schemas.common import AssetDepreciationCreate, AssetDisposalCreate
 from app.schemas.guests import (
     BookingFolioAction, BookingFolioLineReverse, BookingFolioLineTransfer,
     BookingFolioLineUpdate,
 )
-from app.services.cashflow_service import create_cash_reconciliation
+from app.services.cashflow_service import create_cash_reconciliation, create_money_transaction
 from app.services.guest_service import folio_balance_summary, set_folio_status
 
 USER = SimpleNamespace(username='regression-reviewer', role='owner')
@@ -77,6 +77,35 @@ def test_closed_reconciliation_cannot_be_overwritten(db, entrypoint):
     assert float(row.actual_counted) == 0
     assert row.notes == 'Original close'
     assert [line.line_label for line in row.lines] == ['Original count']
+
+
+
+@pytest.mark.parametrize('action',['approve','close'])
+def test_late_ledger_movement_requires_fresh_physical_reconciliation(db,action):
+    payload=reconciliation_payload(db)
+    row=reconciliations.add_reconciliation(payload,db=db,user=COUNTER)
+    if action=='close':
+        assert reconciliations.approve_reconciliation(row['id'],CashflowActionPayload(),
+            db=db,user=USER)['status']=='reviewed'
+    create_money_transaction(db,MoneyTransactionCreate(financial_account_id=payload.financial_account_id,
+        transaction_date=payload.reconciliation_date,direction='in',amount=25,
+        payment_method='cash',reference_no='FICT-LATE-COLLECTION',status='posted',
+        auto_post_accounting=False),username=COUNTER.username)
+    review=reconciliations.approve_reconciliation if action=='approve' else reconciliations.close_reconciliation
+    with pytest.raises(HTTPException) as error:
+        review(row['id'],CashflowActionPayload(),db=db,user=USER)
+    assert error.value.status_code==400 and 'Cash ledger changed after the count' in error.value.detail
+    stored=db.get(CashReconciliation,row['id'])
+    assert stored.status==('counted' if action=='approve' else 'reviewed')
+    assert stored.actual_counted==0 and stored.expected_closing==0 and stored.locked_at is None
+    assert db.query(MoneyTransaction).count()==1
+    corrected=reconciliations.edit_reconciliation(row['id'],payload.model_copy(update={
+        'actual_counted':25,'lines':[payload.lines[0].model_copy(update={'line_label':'Fresh fictional count','amount':25})],
+    }),db=db,user=COUNTER)
+    assert corrected['expected_closing']==25 and corrected['variance']==0
+    assert reconciliations.approve_reconciliation(row['id'],CashflowActionPayload(),db=db,user=USER)['status']=='reviewed'
+    assert reconciliations.close_reconciliation(row['id'],CashflowActionPayload(),db=db,user=USER)['status']=='closed'
+    assert db.query(MoneyTransaction).count()==1
 
 
 def test_reversed_reconciliation_can_be_corrected_and_closed_again(db):

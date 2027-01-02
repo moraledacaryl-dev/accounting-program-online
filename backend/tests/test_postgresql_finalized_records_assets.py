@@ -11,12 +11,12 @@ from app.api.asset_registry import depreciate_asset, dispose_asset
 from app.db.database import SessionLocal, engine
 from app.models.entities import (
     Asset, AssetDepreciationLog, AssetDisposalLog, Booking, BookingFolio,
-    BookingFolioLine, CashReconciliation, FinancialAccount,
+    BookingFolioLine, CashReconciliation, FinancialAccount, MoneyTransaction,
 )
-from app.schemas.cashflow import CashReconciliationCreate, CashflowActionPayload
+from app.schemas.cashflow import CashReconciliationCreate, CashflowActionPayload, MoneyTransactionCreate
 from app.schemas.common import AssetDepreciationCreate, AssetDisposalCreate
 from app.schemas.guests import BookingFolioLineUpdate, BookingFolioSettlement
-from app.services.cashflow_service import close_cash_reconciliation, update_cash_reconciliation
+from app.services.cashflow_service import close_cash_reconciliation, update_cash_reconciliation, create_money_transaction
 from app.services.guest_service import settle_folio, update_folio_line
 from app.services.reconciliation_atomicity_service import create_cash_reconciliation_uncommitted
 
@@ -141,6 +141,34 @@ def test_concurrent_reconciliation_close_prevents_stale_overwrite(upsert):
         row = db.get(CashReconciliation, row_id)
         assert row.status == 'closed' and row.locked_at and float(row.actual_counted) == 0
         assert row.counted_by == COUNTER.username and row.approved_by == USER.username
+
+
+
+def test_concurrent_ledger_post_before_close_requires_recount():
+    marker=uuid4().hex[:12]
+    with SessionLocal() as db:
+        account=FinancialAccount(name=f'Fictional late movement {marker}',code=f'LATE-{marker}',
+            account_type='cash_drawer',opening_balance=0,current_balance=0)
+        db.add(account);db.flush()
+        row=CashReconciliation(financial_account_id=account.id,reconciliation_date='2026-11-01',
+            status='counted',actual_counted=0,variance=0,counted_by=COUNTER.username)
+        db.add(row);db.commit()
+        row_id,account_id=row.id,account.id
+    receipt=MoneyTransactionCreate(financial_account_id=account_id,transaction_date='2026-11-01',
+        direction='in',amount=25,payment_method='cash',reference_no=f'FICT-LATE-{marker}',
+        status='posted',auto_post_accounting=False)
+    first,second=_overlap(
+        lambda db:create_money_transaction(db,receipt,username=COUNTER.username),
+        lambda db:close_cash_reconciliation(db,row_id,CashflowActionPayload(),username=USER.username),
+        lambda db:[db.get(CashReconciliation,row_id)],'money_transactions',
+    )
+    assert first['status']=='posted'
+    assert isinstance(second,ValueError) and 'Cash ledger changed after the count' in str(second)
+    with SessionLocal() as db:
+        assert db.get(CashReconciliation,row_id).status=='counted'
+        assert db.get(CashReconciliation,row_id).locked_at is None
+        assert db.query(MoneyTransaction).filter_by(financial_account_id=account_id).count()==1
+        assert db.get(FinancialAccount,account_id).current_balance==25
 
 
 def test_concurrent_folio_settlement_prevents_stale_line_edit():
