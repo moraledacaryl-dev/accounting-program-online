@@ -3,6 +3,7 @@ from decimal import Decimal
 import base64,json
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from test_daily_cash_entry import PATH, entry, h
 from test_pool_cash_certification import ctx,fixture_window,ph,P as CASH
@@ -261,7 +262,7 @@ def test_complete_register_rechecks_original_other_payment_before_exclusion(ctx,
     # These are isolated fixture mutations, never an app write or real adjustment.
     row = db.get(complete.Observation,posted.json()['id'])
     for changed in ({'issuer_receipt_no':'FICT-CHANGED-OTHER','normalized_receipt_no':'FICTCHANGEDOTHER'},
-                    {'note':'A changed fictional report'},{'pool_adults':1}):
+                    {'note':'A changed fictional report'},{'booking_reference':'FICT-CHANGED-BOOKING'}):
         with db.begin_nested() as savepoint:
             for name, value in changed.items():
                 setattr(row,name,value)
@@ -271,6 +272,15 @@ def test_complete_register_rechecks_original_other_payment_before_exclusion(ctx,
             assert read().status_code == 503
             savepoint.rollback()
         assert read().status_code == 200
+    # The actual schema already rejects mixing an Other payment with Pool
+    # quantities. Assert that integrity constraint rather than manufacturing a
+    # row the database cannot store. The valid metadata mutations above still
+    # exercise the original-evidence guard through both HTTP entry points.
+    with pytest.raises(IntegrityError, match='ck_reception_pool_purpose'):
+        with db.begin_nested():
+            row.pool_adults = 1
+            db.flush()
+    assert read().status_code == 200
     assert db.query(PoolCompleteDayEvidence).count() == 1
     assert db.query(MoneyTransaction).count() == 2
 
