@@ -6,6 +6,7 @@ import { request as api, logout } from "../../lib/api";
 import { rememberTrainingAttempt } from "../../lib/training-session";
 import { mastery, trainingEnabled } from "../../lib/accounting-training";
 import { trainingQuestions, trainingTerms } from "../../lib/training-reference";
+import { readinessReviewDate, trainingReadinessFor } from "../../lib/training-readiness.mjs";
 import "./training.css";
 export default function TrainingPage() {
     const [catalogue, setCatalogue] = useState(null);
@@ -49,6 +50,7 @@ export default function TrainingPage() {
     const activePath = catalogue?.paths.find(path => path.id === (profile?.learner.path_id || pathId));
     const chosenPath = catalogue?.paths.find(path => path.id === pathId);
     const role = profile?.learner.role || chosenPath?.role || "accounting_admin";
+    const readiness = trainingReadinessFor(profile?.learner.role);
     const lessons = useMemo(() => catalogue?.lessons.filter(lesson => lesson.roles.includes(role) && (!activePath || activePath.lessons.includes(lesson.id)) && `${lesson.title} ${lesson.concept} ${lesson.rule}`.toLowerCase().includes(search.toLowerCase())) || [], [catalogue, activePath, role, search]);
     const assigned = catalogue?.lessons.filter(lesson => lesson.roles.includes(role) && (!activePath || activePath.lessons.includes(lesson.id))) || [];
     const references = trainingQuestions.filter(row => row.lessons.some(id => assigned.some(lesson => lesson.id === id)) && `${row.question} ${row.answer} ${row.checklist.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()));
@@ -106,6 +108,17 @@ export default function TrainingPage() {
       <section className="training-overview"><div><p className="training-eyebrow">{activePath?.title || catalogue.roles[profile.learner.role]}</p><h1>Welcome back, {profile.learner.name}.</h1><p>Continue your next task below.</p></div><div className="training-progress"><strong>{completed} / {assigned.length}</strong><span>skills demonstrated independently</span><progress aria-label="Training progress" value={completed} max={Math.max(1, assigned.length)}/></div></section>
       <section className="training-next"><div><span>Your next step</span><h2>{profile.attempt?.status === "active" ? profile.lesson?.title : next?.title || "Review your training"}</h2><p>{profile.attempt?.status === "active" ? "Your saved practice is ready to continue." : "Read the task, then start practising."}</p></div>{profile.attempt?.status === "active" && profile.lesson ? <Link className="training-primary" href={profile.lesson.route}>Continue practice →</Link> : next ? <button className="training-primary" onClick={() => setSelected(next)}>Continue training →</button> : <Link className="training-primary" href="/training/assessments">Open final checks →</Link>}</section>
       <p className="training-final-link"><Link href="/training/assessments">Module and duty-course final checks →</Link></p>
+      {readiness && <section className="training-reference" aria-label="Live work readiness">
+        <details>
+          <summary>{readiness.title}</summary>
+          <p className="training-eyebrow">Readiness review · {readinessReviewDate} · Owner review</p>
+          <p>{readiness.note}</p>
+          <p>{readiness.intro}</p>
+          <ol>{readiness.steps.map(step => <li key={step}>{step}</li>)}</ol>
+          <details><summary>Quick check: {readiness.question}</summary><p>{readiness.answer}</p></details>
+          <p>Reading this guide does not complete a lesson or change your saved progress.</p>
+        </details>
+      </section>}
       <nav className="training-tabs" aria-label="Training library"><button aria-current={tab === "course" ? "page" : undefined} onClick={() => setTab("course")}>Your course</button><button aria-current={tab === "reference" ? "page" : undefined} onClick={() => setTab("reference")}>Quick reference</button><button aria-current={tab === "simulations" ? "page" : undefined} onClick={() => setTab("simulations")}>Practice sequences</button></nav>
       {role==='front_desk'&&!catalogue.breakfast_preview_unlocked&&<details className="training-example"><summary>Supervisor: breakfast preview</summary><p>Owner approval and your supervisor’s local key are required.</p><form onSubmit={async e=>{e.preventDefault();setError('');try{await api('/training/breakfast-preview/unlock',{method:'POST',headers:{'X-Training-Manager-Key':previewKey}});setPreviewKey('');await load();}catch(err){setPreviewKey('');setError(err.message);}}}><label>Supervisor key<input type="password" value={previewKey} autoComplete="off" onChange={e=>setPreviewKey(e.target.value)}/></label><button disabled={!previewKey}>Unlock breakfast preview</button></form></details>}
       <details className="training-example"><summary>Approved video library</summary><p>Watch demonstrations separately for review. Library playback does not grade your knowledge or practice.</p>
