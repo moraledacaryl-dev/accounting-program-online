@@ -98,6 +98,39 @@ def test_owner_cash_proof_and_close_are_durable_not_full_reconciliation(ctx,monk
     assert len(db.execute(select(PoolCashCloseEvidence)).scalars().all())==1
 
 
+
+@pytest.mark.parametrize('changed', [
+    {'opening_denominations':{'bill_50':1}},
+    {'closing_denominations':{'bill_500':1}},
+    {'closing_denominations':{'bill_500':1,'unknown':1}},
+])
+def test_late_inconsistent_denomination_proof_holds_certified_cash_close(ctx,monkeypatch,changed):
+    db,client,state,_=ctx
+    tx,payload,close=fixture_window(ctx,monkeypatch)
+    box=db.get(CashCustodyObservation,close['custody_id'])
+    box.opening_denominations={'bill_100':1}
+    box.closing_denominations={'bill_500':1,'bill_50':1}
+    db.commit()
+    assert client.post(P+'/receipt/'+str(tx.id),headers=ph(1),json=payload).status_code==200
+    certified=client.post(P+'/close',headers=ph(1),json=close)
+    assert certified.status_code==200,certified.text
+    day=P+'/'+payload['business_date']
+    assert client.get(day,headers=ph(1)).json()['cash_close']==certified.json()
+    # An isolated legacy/changed stored breakdown has the same gross amounts
+    # but is no longer independently verifiable. Do not publish old close.
+    with db.begin_nested() as savepoint:
+        for name,value in changed.items():setattr(box,name,value)
+        db.flush()
+        held=client.get(day,headers=ph(1)).json()
+        assert held['cash_close'] is None and held['latest_close_id']==certified.json()['id']
+        assert client.post(P+'/close',headers=ph(1),json=close).status_code==409
+        savepoint.rollback()
+    assert client.get(day,headers=ph(1)).json()['cash_close']==certified.json()
+    assert db.query(PoolCashCloseEvidence).count()==1
+    assert db.query(MoneyTransaction).count()==1
+    assert db.query(AccountTransfer).count()==db.query(CashReconciliation).count()==0
+
+
 def test_default_off_and_source_drift(ctx,monkeypatch):
     db,client,state,_=ctx
     tx,payload,close=fixture_window(ctx,monkeypatch)
