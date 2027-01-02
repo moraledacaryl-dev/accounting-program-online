@@ -17,6 +17,9 @@ This is a source-only addition to the existing standalone Accounting Training co
 - `frontend/app/reception-transactions/page.js`, `docs/reception-cash-integration.md`: read-only scope and expected ledger cash not equivalent to physical count.
 - The Front Desk distinction between staying guests and day visitors follows the owner's explicit correction; no price or unverified source mapping is taught.
 
+## Newer merged Accounting source (not a live deployment claim)
+- [Accounting #544](https://github.com/moraledacaryl-dev/accounting-program-online/pull/544) separates count submission from independent review and close. The newer `frontend/components/cashflow/DailyCashForm.js` removes Reviewed/Closed as count-entry options; a different authorized named user uses Approvals. `backend/app/services/cashflow_service.py` and `backend/app/services/reconciliation_atomicity_service.py` retain the independent review and invalidate previous review on count replacement. This reference guide teaches the distinction conditionally, after release and named access verification. The isolated simulator, graded lessons, approved media and recorded historical review date are unchanged. Do not certify the older simulator as reproducing the newer production behavior.
+
 ## Test instructions
 Run the existing standalone native training launcher from an isolated, marked local training directory, not the production service. Verify the reviewed-source contract before packaging. The new `frontend/tests/training/readiness-reference.spec.js` is collected by `frontend/playwright.training.config.js` and exercises the real `/training` route on desktop and tablet. Run it against the native launcher:
 ```
