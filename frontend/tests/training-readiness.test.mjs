@@ -27,3 +27,13 @@ test('staff stays held and reception separates pool visitor types',()=>{
   assert.match(front,/never edit a guard’s record/);
   assert.doesNotMatch(trainingReadinessFor('cashier').steps.join(' '),/Security entrance counts/);
 });
+
+test('only owner readiness explains newer complete-day evidence holds',()=>{
+  const owner=trainingReadinessFor('owner').steps.join(' ');
+  assert.match(owner,/after the release and assigned access are verified/);
+  assert.match(owner,/Other \(non-Pool\) receipt remains excluded only while its original checked report is still valid/);
+  assert.match(owner,/linked correction the next day, hold the day’s proof for review/);
+  assert.match(owner,/instead of keeping the old total or showing zero/);
+  assert.match(owner,/An unrelated receipt is not a linked correction/);
+  for(const role of ['front_desk','cashier','accounting_admin','manager','auditor'])assert.doesNotMatch(trainingReadinessFor(role).steps.join(' '),/complete-day Pool receipt review/);
+});
