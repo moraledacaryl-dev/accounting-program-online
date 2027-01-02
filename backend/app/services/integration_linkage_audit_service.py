@@ -199,19 +199,27 @@ def accepted_linkage_audit(db: Session, *, source_app: str | None = None, findin
                     if state != 'verified_record_link':
                         target_kind, target_id = 'journal', journal_id
                     elif pos_journal_required and row.source_entity_type == 'cashflow_transaction':
-                        # Match the two references written by accept_item. Equal amounts
-                        # alone can point to a different sale or refund on the same day.
                         journal = targets['journal'][journal_id]
-                        source_id = int(row.source_entity_id) if str(row.source_entity_id or '').isdigit() else None
                         if journal.source_module != 'pos' or journal.reference_no != f'POS-CASH-{row.id}':
                             target_kind, target_id = 'journal', journal_id
                             state, note = 'pos_source_mismatch', 'Check the POS journal against the original review.'
-                        elif (transaction.module != 'pos'
-                              or transaction.reference_no != f'pos:{row.source_event_id}'
-                              or transaction.linked_record_type != row.source_entity_type
-                              or transaction.linked_record_id != source_id):
-                            state, note = 'pos_source_mismatch', 'Check the transaction against the original POS receipt or refund.'
-                            target_kind, target_id = 'transaction', row.accepted_transaction_id
+
+            # All accepted POS cashflow receipts need their own immutable
+            # canonical transaction identity, including drawer sales/refunds
+            # which legitimately have no separate journal. Equal amount and
+            # direction cannot establish that they refer to the same receipt.
+            if state == 'verified_record_link' and row.source_app == 'pos' and row.source_entity_type == 'cashflow_transaction':
+                transaction = targets['transaction'][row.accepted_transaction_id]
+                raw_id = str(row.source_entity_id or '')
+                source_id = int(raw_id) if raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 19 else None
+                if (not source_id or source_id >= 2**63
+                    or not row.source_event_id
+                    or transaction.module != 'pos'
+                    or transaction.reference_no != f'pos:{row.source_event_id}'
+                    or transaction.linked_record_type != row.source_entity_type
+                    or transaction.linked_record_id != source_id):
+                    state, note = 'pos_source_mismatch', 'Check the transaction against the original POS receipt or refund.'
+                    target_kind, target_id = 'transaction', row.accepted_transaction_id
 
         # Staff Paid creates the exact-net settlement and may create a
         # SEPARATE rounding expense. Audit the recorded identifiers without
