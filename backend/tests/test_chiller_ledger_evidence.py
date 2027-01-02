@@ -110,6 +110,33 @@ def test_actual_receiver_and_acceptance_prove_cash_and_online_refunds(data):
         assert db.query(JournalEntry).count() == 2
 
 
+@pytest.mark.parametrize('alias', ['fict online ref', 'FICT.ONLINE/REF', 'fict_online_ref'])
+def test_differently_formatted_manual_receipt_conflicts(data, alias):
+    accept(data)
+    assert read(data) is not None
+    with Session(data) as db:
+        db.add(MoneyTransaction(transaction_date=DAY.isoformat(), direction='in', financial_account_id=72,
+            module='restaurant', category='Manual', subcategory='sales', amount=50,
+            payment_method='gcash', reference_no=alias, status='posted'))
+        db.commit()
+    assert read(data) is None
+
+
+@pytest.mark.parametrize('accepted', [False, True])
+def test_actual_intake_with_normalized_reference_twin_holds(data, accepted):
+    accept(data)
+    assert read(data) is not None
+    with Session(data) as db:
+        duplicate = dict(FIX['bodies'][2], reference_no='fict online ref',
+                         external_id='fict online ref', linked_record_id=99)
+        review = cashflow(duplicate, db, None)
+        assert review['status'] == 'ready_for_review'
+        if accepted:
+            assert integration.accept_item(db, review['id'],
+                IntegrationReviewDecision(transaction_date=DAY.isoformat()), 'fictional-owner')['status'] == 'accepted'
+    assert read(data) is None
+
+
 @pytest.mark.parametrize('kind', [
     'stale', 'future', 'pin', 'no_data', 'wrong_date', 'mixed', 'duplicate',
     'refund_misbinding', 'wrong_total', 'legacy_cash', 'duplicate_reference',
@@ -265,6 +292,23 @@ def test_actual_accounting_reader_and_receiver_return_aggregate_only(data, monke
                         'gcash': {'receipt_count': 1, 'ledger_net_centavos': 2500}},
         }
         assert 'FICT-' not in json.dumps(body) and 'refund_id' not in json.dumps(body)
+
+
+def test_transport_with_ambiguous_alias_returns_no_aggregate(data, monkeypatch):
+    bind_transport(monkeypatch)
+    mock_pos(monkeypatch)
+    accept(data)
+    with Session(data) as db:
+        assert transport.parent_chiller(chiller_request(), db).status_code == 200
+    with Session(data) as db:
+        duplicate = dict(FIX['bodies'][2], reference_no='fict.online/ref',
+                         external_id='fict.online/ref', linked_record_id=99)
+        assert cashflow(duplicate, db, None)['status'] == 'ready_for_review'
+    with Session(data) as db:
+        response = transport.parent_chiller(chiller_request(), db)
+        assert response.status_code == 503
+        assert response.headers['cache-control'] == 'private, no-store'
+        assert json.loads(response.body) == {'detail': 'Chiller source unavailable'}
 
 
 @pytest.mark.parametrize('kind', ['wrong_property', 'extra_private_field', 'stale', 'no_data', 'http_failure'])

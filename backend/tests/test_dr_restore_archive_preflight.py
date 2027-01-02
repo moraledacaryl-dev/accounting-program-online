@@ -140,3 +140,41 @@ def test_restore_script_validates_archive_before_createdb_and_preserves_cleanup(
     assert 'test "$RESTORED_ALEMBIC" = "$EXPECTED_ALEMBIC"' in shell
     assert 'verify-evidence.py' in shell
     assert 'DISASTER RECOVERY RESTORE REHEARSAL: PASS' in shell
+
+
+@pytest.mark.parametrize("corruption", ["trailer-1", "trailer-4", "trailer-8", "crc", "garbage"])
+def test_corrupt_gzip_footer_is_rejected_before_any_extraction(tmp_path, monkeypatch, capsys, corruption):
+    archive = archive_with(tmp_path, [("fixture-private.pdf", "regular", b"valid fictional content")])
+    original = archive.read_bytes()
+    if corruption.startswith("trailer-"):
+        damaged = original[:-int(corruption.rsplit("-", 1)[1])]
+    elif corruption == "crc":
+        damaged = bytearray(original)
+        damaged[-8] ^= 0xFF
+    else:
+        damaged = original + b"not a gzip member"
+    archive.write_bytes(damaged)
+    destination = tmp_path / "out"
+    destination.mkdir()
+    with pytest.raises(ValueError, match="gzip"):
+        guard.extract_verified(archive, destination)
+    assert not list(destination.iterdir())
+    monkeypatch.setattr(guard.sys, "argv", ["guard", str(archive), str(destination)])
+    assert guard.main() == 1
+    captured = capsys.readouterr()
+    assert "PASS" not in captured.out
+    assert "fixture-private" not in captured.err
+    assert str(archive) not in captured.err
+    assert archive.read_bytes() == damaged
+
+
+def test_member_limit_is_enforced_without_materializing_all_members(tmp_path, monkeypatch):
+    archive = archive_with(tmp_path, [("fixture-a", "regular", b"a"), ("fixture-b", "regular", b"b")])
+    monkeypatch.setattr(guard, "MAX_ARCHIVE_MEMBERS", 1)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Do not materialize the entire member list before enforcing the bound")
+
+    monkeypatch.setattr(tarfile.TarFile, "getmembers", forbidden)
+    with pytest.raises(ValueError, match="member limit"):
+        guard.inspect_archive(archive)

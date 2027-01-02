@@ -6,9 +6,11 @@ Never log attachment names, source paths, or document contents.
 """
 from __future__ import annotations
 
+import gzip
 import shutil
 import sys
 import tarfile
+import zlib
 from pathlib import Path, PurePosixPath
 
 MAX_ARCHIVE_MEMBERS = 100000
@@ -20,32 +22,42 @@ def inspect_archive(archive_path: str | Path) -> tuple[int, int]:
     seen = set()
     files = 0
     expanded_bytes = 0
-    with tarfile.open(archive_path, "r:gz") as archive:
-        members = archive.getmembers()
-        if len(members) > MAX_ARCHIVE_MEMBERS:
-            raise ValueError("Evidence archive exceeds the safe member limit.")
-        for member in members:
-            name = member.name
-            # Normal archives produced with -C uploads . contain a ./ root.
-            if (
-                not name
-                or name.startswith("/")
-                or "\\" in name
-                or ".." in name.split("/")
-                or not (member.isfile() or member.isdir())
-            ):
-                raise ValueError("Evidence archive contains an unsafe member.")
-            normalized = str(PurePosixPath(name))
-            if normalized == ".":
-                if not member.isdir():
-                    raise ValueError("Evidence archive has an invalid root entry.")
-                continue
-            if normalized in seen:
-                raise ValueError("Evidence archive contains repeated destination paths.")
-            seen.add(normalized)
-            if member.isfile():
-                files += 1
-                expanded_bytes += member.size
+    try:
+        # Parse the tar through a gzip reader that is retained after tar EOF.
+        # Tar iteration stops at its end marker; gzip may not yet have checked
+        # the CRC and uncompressed-size trailer or read any following member.
+        with gzip.open(archive_path, "rb") as compressed:
+            with tarfile.open(fileobj=compressed, mode="r:") as archive:
+                for index, member in enumerate(archive, start=1):
+                    if index > MAX_ARCHIVE_MEMBERS:
+                        raise ValueError("Evidence archive exceeds the safe member limit.")
+                    name = member.name
+                    # Normal archives produced with -C uploads . contain a ./ root.
+                    if (
+                        not name
+                        or name.startswith("/")
+                        or "\\" in name
+                        or ".." in name.split("/")
+                        or not (member.isfile() or member.isdir())
+                    ):
+                        raise ValueError("Evidence archive contains an unsafe member.")
+                    normalized = str(PurePosixPath(name))
+                    if normalized == ".":
+                        if not member.isdir():
+                            raise ValueError("Evidence archive has an invalid root entry.")
+                        continue
+                    if normalized in seen:
+                        raise ValueError("Evidence archive contains repeated destination paths.")
+                    seen.add(normalized)
+                    if member.isfile():
+                        files += 1
+                        expanded_bytes += member.size
+            # Consume the remainder in bounded chunks before allowing *any*
+            # extraction. This forces gzip EOF, CRC and size validation.
+            while compressed.read(1024 * 1024):
+                pass
+    except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise ValueError("Evidence archive gzip stream is incomplete or corrupt.") from exc
     return files, expanded_bytes
 
 

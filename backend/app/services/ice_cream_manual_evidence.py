@@ -97,7 +97,8 @@ def _approval(db, cfg, row, meta, account, mapping, day, observed):
     lane.checked_text(meta['note'], 400)
 
     review = lane.prior_review(row)
-    _require(review and set(review) == {'reviewer', 'reviewer_id', 'reviewed_at', 'reason'})
+    _require(review and set(review) == {'reviewer', 'reviewer_id', 'reviewed_at', 'reason', 'ice_cream_receipt'}
+             and _canonical(review['ice_cream_receipt']) == _canonical(lane.ice_cream_review_snapshot(row)))
     owner = db.get(User, lane.positive_id(review['reviewer_id']))
     _require(owner and owner.id != recorder.id and owner.username != recorder.username
              and owner.username == review['reviewer'] == row.approved_by)
@@ -126,8 +127,8 @@ def _approval(db, cfg, row, meta, account, mapping, day, observed):
 
     cents = Decimal(str(row.amount)) * 100
     _require(cents.is_finite() and 0 < cents <= 999_999_999 and cents == cents.to_integral_value())
-    # Internal source fingerprint, not a separate immutable approval record:
-    # original receipt/amount are the guarded Daily Cash ledger row.
+    # Internal fingerprint of the guarded ledger row and its original
+    # independently checked approval snapshot, not a separate signed register.
     return ref, int(cents), _digest({
         'id': row.id, 'date': row.transaction_date, 'captured_at': row.transaction_at,
         'receipt_sha256': row.external_id, 'account': account.id, 'account_code': account.code,
@@ -144,6 +145,8 @@ def read_approved_receipts(db, *, day: date, expected_scope_sha256: str,
     Return the positive subtotal of individually approved, recorded manual cash
     receipts, never a complete sales-day total or a claimed zero. A later read
     may additionally pin the previous receipt set, which rejects any changes.
+    Legacy approvals without a contemporaneous checked receipt snapshot hold
+    the subtotal; the reader never backfills them from the current ledger.
     A reviewed exclusive original receipt register and POS source exclusion
     remain necessary before this can support a complete parent projection.
     """

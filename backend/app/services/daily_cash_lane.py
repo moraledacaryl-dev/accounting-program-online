@@ -248,6 +248,27 @@ def row_meta(row):
     except (ValueError,TypeError,AttributeError,KeyError,IndexError,HTTPException):
         fail(503,'Stored cash evidence requires review.')
 
+def ice_cream_review_snapshot(row):
+    """Bind a new independent Ice Cream review to its original checked receipt.
+
+    Only guard the original approved ledger evidence. This is not a separate
+    receipt register, signature or authorization to certify a complete day.
+    """
+    receipt = row.reference_no
+    cents = Decimal(str(row.amount)) * 100
+    if (not isinstance(receipt, str) or not receipt
+            or row.external_id != hashlib.sha256(receipt.encode()).hexdigest()
+            or not cents.is_finite() or cents <= 0 or cents != cents.to_integral_value()):
+        raise ValueError('Original Ice Cream receipt amount or identity unavailable.')
+    return {
+        'version': 1, 'transaction_id': row.id, 'business_date': row.transaction_date,
+        'captured_at': row.transaction_at, 'account_id': row.financial_account_id,
+        'receipt_sha256': row.external_id, 'amount_centavos': int(cents),
+        'mapping': [row.module, row.category, row.subcategory, row.level3_item],
+        'submission_sha256': hashlib.sha256(row.notes.splitlines()[0].encode()).hexdigest(),
+    }
+
+
 def prior_review(row):
     # Canonical approval/cancellation appends the reason; later reversal
     # appends its own line. The original UTC reviewer evidence stays intact.
@@ -437,8 +458,13 @@ def owner_review(db,scope,user,transaction_id,payload):
         _ensure_cash_day_open(db,row.financial_account_id,row.transaction_date,action='review cash entry')
         ensure_date_unlocked(db,row.transaction_date,scope='bir',action='review cash entry')
         reviewed=datetime.now(timezone.utc)
-        audit=json.dumps({'reviewed_at':reviewed.isoformat(timespec='seconds'),'reviewer':user.username,
-            'reviewer_id':user.id,'reason':reason},ensure_ascii=True,separators=(',',':'),sort_keys=True)
+        review={'reviewed_at':reviewed.isoformat(timespec='seconds'),'reviewer':user.username,
+            'reviewer_id':user.id,'reason':reason}
+        # Only new independent Ice Cream approvals contain original checked
+        # amount and identity. Old reviews are never silently upgraded.
+        if payload.decision=='approve' and meta['category']=='ice_cream_sales':
+            review['ice_cream_receipt']=ice_cream_review_snapshot(row)
+        audit=json.dumps(review,ensure_ascii=True,separators=(',',':'),sort_keys=True)
         action=CashflowActionPayload(action_date=business_today(reviewed),reason='Daily cash review '+audit)
         if payload.decision=='approve':
             approve_money_transaction(db,row.id,action,username=user.username)

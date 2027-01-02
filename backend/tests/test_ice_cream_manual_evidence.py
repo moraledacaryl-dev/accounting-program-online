@@ -116,7 +116,14 @@ def test_independent_reviewed_receipts_are_not_complete_day_or_drawer_total(ctx)
     assert submit(ctx)['id'] == first['id']
     assert submit(ctx, ref='FICT-ICE-2', amount='24.50')['status'] == 'approved'
     # Legitimate unrelated receipts use the same physical Café drawer.
-    submit(ctx, ref='FICT-DONATION-1', amount='500.00', category='donations')
+    other = submit(ctx, ref='FICT-DONATION-1', amount='500.00', category='donations')
+    with Session(ctx[0]) as db:
+        saved = db.get(MoneyTransaction, approved['id'])
+        original = lane.prior_review(saved)['ice_cream_receipt']
+        assert original == lane.ice_cream_review_snapshot(saved)
+        assert original['version'] == 1 and original['amount_centavos'] == 5000
+        assert original['receipt_sha256'] == saved.external_id
+        assert 'ice_cream_receipt' not in lane.prior_review(db.get(MoneyTransaction, other['id']))
     engine, _, day = ctx
     with Session(engine) as db:
         # The shared till can also hold real non-Ice-Cream POS/Café receipts;
@@ -165,6 +172,52 @@ def test_exclusive_named_current_day_scope_required(ctx, monkeypatch, kind):
         # Even if a stale caller supplied the changed pin, actual identity or
         # exclusive Café-Till category assignment must still prove.
         assert read(ctx, pin=evidence.configuration_revision(changed)) is None
+
+
+def test_independent_approval_binds_original_amount_before_any_source_read(ctx, monkeypatch):
+    bind_transport(ctx, monkeypatch)
+    first = submit(ctx)
+    with Session(ctx[0]) as db:
+        row = db.get(MoneyTransaction, first['id'])
+        # Fictional corrupt ledger amount before the first aggregate read; a
+        # reviewer has not independently checked this changed amount.
+        row.amount = 55
+        db.commit()
+    assert aggregate_read(ctx)[0] == 503
+    assert read(ctx) is None
+
+
+def test_legacy_approval_without_amount_proof_is_unavailable_not_zero(ctx, monkeypatch):
+    bind_transport(ctx, monkeypatch)
+    first = submit(ctx)
+    with Session(ctx[0]) as db:
+        row = db.get(MoneyTransaction, first['id'])
+        review = lane.prior_review(row)
+        # Simulate the exact old approval shape (no invented backfill).
+        review.pop('ice_cream_receipt', None)
+        row.notes = row.notes.splitlines()[0] + '\nApproved: Daily cash review ' + evidence._canonical(review)
+        db.commit()
+        before = row.notes
+    assert aggregate_read(ctx)[0] == 503
+    assert read(ctx) is None
+    with Session(ctx[0]) as db:
+        assert db.get(MoneyTransaction, first['id']).notes == before
+
+
+@pytest.mark.parametrize('changed', ['amount_centavos', 'transaction_id', 'version', 'submission_sha256'])
+def test_invalid_approval_snapshot_holds_all_recorded_receipts(ctx, monkeypatch, changed):
+    bind_transport(ctx, monkeypatch)
+    first = submit(ctx)
+    submit(ctx, ref='FICT-ICE-2', amount='24.50')
+    with Session(ctx[0]) as db:
+        row = db.get(MoneyTransaction, first['id'])
+        review = lane.prior_review(row)
+        receipt = review['ice_cream_receipt']
+        receipt[changed] = {'amount_centavos': 5500, 'transaction_id': row.id + 1,
+                            'version': True, 'submission_sha256': 'a' * 64}[changed]
+        row.notes = row.notes.splitlines()[0] + '\nApproved: Daily cash review ' + evidence._canonical(review)
+        db.commit()
+    assert aggregate_read(ctx)[0] == 503
 
 
 def test_same_receipt_set_pin_holds_changed_or_additional_record(ctx):
