@@ -15,8 +15,47 @@ const SOURCES = [
   { key: 'integrations', label: 'Connected-app intake', permission: 'integrations.view', alternate: 'approvals.view' },
   { key: 'close', label: 'Period close readiness', permission: 'reports.view' },
 ];
-const number = (n) => Number(n || 0).toLocaleString('en-PH');
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isCount = value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const number = (n) => isCount(n) ? n.toLocaleString('en-PH') : '—';
 const count = (source, get) => source?.state === 'ready' ? number(get(source.value)) : '—';
+const closeRules = {
+  draft_records: 'critical', unreconciled_cashflow_accounts: 'critical',
+  unposted_payroll_periods: 'warning', ar_over_30_days: 'warning',
+  ap_over_30_days: 'warning', low_stock_items: 'info',
+};
+const intakeFields = ['received_records', 'validation_failed', 'ready_for_review', 'accepted_with_direct_link',
+  'accepted_without_direct_link', 'multi_revision_events', 'rejected', 'pending_over_7d', 'pending_age_unknown'];
+
+function validControlSource(key, value) {
+  if (!object(value)) return false;
+  if (key === 'journals') return object(value.review_summary) &&
+    ['never_reviewed', 'missing_journal_links', 'evidence_recorded'].every(field => isCount(value.review_summary[field]));
+  if (key === 'cash') return object(value.summary_cards) && isCount(value.summary_cards.unreconciled_accounts);
+  if (key === 'integrations') return isCount(value.needs_review) &&
+    (value.delivery_evidence == null || object(value.delivery_evidence) &&
+      Array.isArray(value.delivery_evidence.sources) && value.delivery_evidence.sources.every(item =>
+        object(item) && typeof item.source_app === 'string' && intakeFields.every(field => isCount(item[field]))));
+  if (key === 'close') {
+    const checks = value.close_readiness?.checks;
+    return Array.isArray(checks) && checks.length === Object.keys(closeRules).length &&
+      new Set(checks.map(item => item?.key)).size === checks.length && checks.every(item =>
+        object(item) && Object.hasOwn(closeRules, item.key) && item.severity === closeRules[item.key] &&
+        typeof item.label === 'string' && typeof item.action === 'string' &&
+        isCount(item.value) && item.passed === (item.value === 0));
+  }
+  return false;
+}
+
+function validLinkageAudit(value) {
+  if (!object(value)) return false;
+  const fields = ['verified_record_links', 'needs_review', 'reference_only', 'reversed_targets'];
+  return isCount(value.total_accepted) && fields.every(field => isCount(value[field])) &&
+    fields.reduce((sum, field) => sum + value[field], 0) === value.total_accepted &&
+    Array.isArray(value.findings) && value.findings.every(item => object(item) &&
+      Number.isSafeInteger(item.review_id) && item.review_id > 0 &&
+      ['source_app', 'financial_effect', 'state', 'reason'].every(field => typeof item[field] === 'string'));
+}
 
 function SourceStatus({ source }) {
   const labels = { ready: 'Checked', restricted: 'Restricted', error: 'Unavailable', loading: 'Checking…' };
@@ -42,7 +81,7 @@ export default function ReconciliationCenterPage() {
     if (allowed(SOURCES[2])) {
       setLinkage({ state: 'loading' });
       fetchAcceptedIntegrationLinkageAudit()
-        .then((value) => { if (alive) setLinkage({ state: 'ready', value }); })
+        .then((value) => { if (alive) setLinkage(validLinkageAudit(value) ? { state: 'ready', value } : { state: 'error' }); })
         .catch(() => { if (alive) setLinkage({ state: 'error' }); });
     } else {
       setLinkage({ state: 'restricted' });
@@ -59,7 +98,7 @@ export default function ReconciliationCenterPage() {
       const next = { ...initial };
       active.forEach((item, index) => {
         const result = results[index];
-        next[item.key] = result.status === 'fulfilled'
+        next[item.key] = result.status === 'fulfilled' && validControlSource(item.key, result.value)
           ? { state: 'ready', value: result.value }
           : { state: 'error' };
       });
