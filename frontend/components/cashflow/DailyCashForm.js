@@ -68,12 +68,11 @@ export default function DailyCashForm({ accounts = [], form, setForm, preview = 
           <select value={form.status} onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}>
             <option value="open">Open</option>
             <option value="counted">Counted</option>
-            <option value="reviewed">Reviewed</option>
-            <option value="closed">Closed</option>
             <option value="discrepancy_flagged">Difference needs review</option>
           </select>
         </label>
       </div>
+      <p className="small muted">Save the count here. A different named user reviews or closes it in Approvals.</p>
       {byPieces && <PHPDenominationInputs inputs={form.denomination_inputs} onChange={changePiece}/>}
       {preview && (
         <div className="card">

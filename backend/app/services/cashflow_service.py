@@ -2026,7 +2026,17 @@ def ensure_reconciliation_editable(row: CashReconciliation):
         raise ValueError('Closed reconciliation cannot be edited. Reverse it first.')
 
 
+def _count_submission_status(status: str | None, username: str | None) -> str:
+    if not (username or '').strip():
+        raise ValueError('A named counter is required.')
+    normalized = _normalize_reconciliation_status(status)
+    if normalized in {'reviewed', 'closed', 'reversed'}:
+        raise ValueError('Use the separate reconciliation action for review, close or reversal.')
+    return normalized
+
+
 def create_cash_reconciliation(db: Session, payload: CashReconciliationCreate, username: str | None = None):
+    recon_status = _count_submission_status(payload.status, username)
     ensure_default_financial_accounts(db)
 
     account = _lock_financial_accounts(db, [payload.financial_account_id])[payload.financial_account_id]
@@ -2059,12 +2069,11 @@ def create_cash_reconciliation(db: Session, payload: CashReconciliationCreate, u
         )
     else:
         ensure_reconciliation_editable(row)
+        if row.posted_at:
+            ensure_date_unlocked(db, row.posted_at, scope='bir', action='replace cash reconciliation')
         for line in list(row.lines or []):
             db.delete(line)
 
-    recon_status = _normalize_reconciliation_status(payload.status)
-    if recon_status == 'closed' and abs(variance) >= 0.01 and not (payload.notes or '').strip():
-        raise ValueError('Variance note is required when closing with non-zero variance.')
 
     row.opening_balance = opening_balance
     row.expected_in = expected_in
@@ -2073,11 +2082,11 @@ def create_cash_reconciliation(db: Session, payload: CashReconciliationCreate, u
     row.actual_counted = actual_counted
     row.variance = variance
     row.status = recon_status
-    row.counted_by = (payload.counted_by or username)
-    row.approved_by = username if row.status in {'reviewed', 'closed'} else row.approved_by
-    row.posted_at = recon_date if row.status in {'reviewed', 'closed'} else row.posted_at
-    row.closed_at = recon_date if row.status == 'closed' else None
-    row.locked_at = recon_date if row.status == 'closed' else None
+    row.counted_by = username
+    row.approved_by = None
+    row.posted_at = None
+    row.closed_at = None
+    row.locked_at = None
     row.notes = payload.notes
     db.add(row)
     db.flush()
@@ -2136,6 +2145,8 @@ def list_cash_reconciliations(
 def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: CashReconciliationCreate, username: str | None = None):
     row = _reconciliation_for_update(db, reconciliation_id)
     ensure_reconciliation_editable(row)
+    if row.posted_at:
+        ensure_date_unlocked(db, row.posted_at, scope='bir', action='replace cash reconciliation')
     ensure_date_unlocked(db, row.reconciliation_date, scope='bir', action='update cash reconciliation in locked period')
 
     recon_date = _safe_date(payload.reconciliation_date or row.reconciliation_date)
@@ -2149,9 +2160,7 @@ def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cas
     opening_balance, expected_in, expected_out, expected_closing = _account_day_expected_values(db, account_id, recon_date)
     actual_counted = _as_float(payload.actual_counted)
     variance = round(actual_counted - expected_closing, 4)
-    next_status = _normalize_reconciliation_status(payload.status or row.status)
-    if next_status == 'closed' and abs(variance) >= 0.01 and not (payload.notes or '').strip():
-        raise ValueError('Variance note is required when closing with non-zero variance.')
+    next_status = _count_submission_status(payload.status, username)
 
     row.financial_account_id = account_id
     row.reconciliation_date = recon_date
@@ -2163,11 +2172,11 @@ def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cas
     row.actual_counted = actual_counted
     row.variance = variance
     row.status = next_status
-    row.counted_by = username if payload.denomination_counts is not None else (payload.counted_by or row.counted_by or username)
-    row.approved_by = username if next_status in {'reviewed', 'closed'} else row.approved_by
-    row.posted_at = recon_date if next_status in {'reviewed', 'closed'} else None
-    row.closed_at = recon_date if next_status == 'closed' else None
-    row.locked_at = recon_date if next_status == 'closed' else None
+    row.counted_by = username
+    row.approved_by = None
+    row.posted_at = None
+    row.closed_at = None
+    row.locked_at = None
     row.notes = payload.notes
     db.add(row)
     db.flush()
@@ -2194,13 +2203,26 @@ def update_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cas
     return _serialize_reconciliation(row)
 
 
+def _require_reconciliation_review(row: CashReconciliation, db: Session, username: str | None, action_date: str):
+    ensure_reconciliation_editable(row)
+    counter = (row.counted_by or '').strip().casefold()
+    reviewer = (username or '').strip().casefold()
+    if not counter or not reviewer or counter == reviewer:
+        raise ValueError('Cash review requires a named counter and a separate reviewer.')
+    for day in dict.fromkeys((row.reconciliation_date, row.posted_at, action_date)):
+        if day:
+            ensure_date_unlocked(db, day, scope='bir', action='review or close cash reconciliation')
+
+
 def approve_cash_reconciliation(db: Session, reconciliation_id: int, payload: CashflowActionPayload, username: str | None = None):
     row = _reconciliation_for_update(db, reconciliation_id)
     if _normalize(row.status) in {'closed', 'reversed'}:
         raise ValueError('Closed/reversed reconciliation cannot be approved.')
+    review_date = _safe_date(payload.action_date or row.reconciliation_date)
+    _require_reconciliation_review(row, db, username, review_date)
     row.status = 'reviewed'
-    row.approved_by = username or row.approved_by
-    row.posted_at = _safe_date(payload.action_date or row.reconciliation_date)
+    row.approved_by = username
+    row.posted_at = review_date
     if payload.reason:
         row.notes = f"{row.notes or ''}\nReviewed: {payload.reason}".strip()
     db.add(row)
@@ -2217,8 +2239,10 @@ def close_cash_reconciliation(db: Session, reconciliation_id: int, payload: Cash
     if abs(float(row.variance or 0)) >= 0.01 and not (payload.reason or row.notes or '').strip():
         raise ValueError('Variance note is required when closing with non-zero variance.')
     close_date = _safe_date(payload.action_date or row.reconciliation_date)
+    _require_reconciliation_review(row, db, username, close_date)
+    if _normalize(row.status) != 'reviewed' or not row.approved_by:
+        row.approved_by = username
     row.status = 'closed'
-    row.approved_by = username or row.approved_by
     row.posted_at = close_date
     row.closed_at = close_date
     row.locked_at = close_date

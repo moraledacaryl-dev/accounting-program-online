@@ -22,6 +22,7 @@ from app.services.reconciliation_atomicity_service import create_cash_reconcilia
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != 'postgresql', reason='PostgreSQL CI lane only')
 USER = SimpleNamespace(username='finalized-record-ci', role='owner')
+COUNTER = SimpleNamespace(username='finalized-record-counter-ci', role='owner')
 
 
 def _overlap(first, second, preload, written_table):
@@ -120,7 +121,7 @@ def test_concurrent_reconciliation_close_prevents_stale_overwrite(upsert):
                                    opening_balance=0, current_balance=0)
         db.add(account); db.flush()
         row = CashReconciliation(financial_account_id=account.id, reconciliation_date='2026-11-01',
-                                 status='counted', actual_counted=0, variance=0)
+                                 status='counted', actual_counted=0, variance=0, counted_by=COUNTER.username)
         db.add(row); db.commit(); row_id, account_id = row.id, account.id
     attempted = CashReconciliationCreate(financial_account_id=account_id, reconciliation_date='2026-11-01',
                                         status='counted', actual_counted=99)
@@ -139,6 +140,7 @@ def test_concurrent_reconciliation_close_prevents_stale_overwrite(upsert):
     with SessionLocal() as db:
         row = db.get(CashReconciliation, row_id)
         assert row.status == 'closed' and row.locked_at and float(row.actual_counted) == 0
+        assert row.counted_by == COUNTER.username and row.approved_by == USER.username
 
 
 def test_concurrent_folio_settlement_prevents_stale_line_edit():
