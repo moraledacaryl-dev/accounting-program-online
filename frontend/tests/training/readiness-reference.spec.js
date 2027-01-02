@@ -17,6 +17,8 @@ for (const viewport of [{width:1440,height:900},{width:820,height:1180}]) {
     await expect(guide.getByText('Staying guests have complimentary pool access.',{exact:false})).toBeVisible();
     await expect(guide.getByText('Outside day visitors pay admission.',{exact:false})).toBeVisible();
     await expect(guide.getByText('At the last live review, manual cash, physical cash counts and online receipt evidence were not enabled for named staff.',{exact:false})).toBeVisible();
+    await expect(guide.getByText('Saving a count does not approve or close it.',{exact:false})).toBeVisible();
+    await expect(guide.getByText('different authorized named user in Approvals.',{exact:false})).toBeVisible();
     await expect(guide.getByText('Named staff readiness:',{exact:false})).toHaveCount(0);
     await expect(guide.getByText('complete-day Pool receipt review',{exact:false})).toHaveCount(0);
     await expect(guide.locator('a, button, input, select, textarea, form')).toHaveCount(0);
@@ -39,6 +41,7 @@ test('Owner readiness explains review-only actions without creating transactions
   await expect(guide.getByText('A blank is not a counted zero.',{exact:false})).toBeVisible();
   await expect(guide.getByText('linked correction the next day, hold the day’s proof for review',{exact:false})).toBeVisible();
   await expect(guide.getByText('Other (non-Pool) receipt remains excluded only while its original checked report is still valid',{exact:false})).toBeVisible();
+  await expect(guide.getByText('replacing the count invalidates its previous review.',{exact:false})).toBeVisible();
   await expect(guide.locator('a, button, input, select, textarea, form')).toHaveCount(0);
   await guide.getByText('Quick check:',{exact:false}).click();
   await expect(guide.getByText('Neither review grants staff access or posts a financial record.',{exact:false})).toBeVisible();

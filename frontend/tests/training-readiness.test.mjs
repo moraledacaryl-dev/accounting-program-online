@@ -28,6 +28,24 @@ test('staff stays held and reception separates pool visitor types',()=>{
   assert.doesNotMatch(trainingReadinessFor('cashier').steps.join(' '),/Security entrance counts/);
 });
 
+test('newer source guidance separates count submission from independent review without claiming activation',()=>{
+  for(const role of ['front_desk','cashier']){
+    const text=trainingReadinessFor(role).steps.join(' ');
+    assert.match(text,/once your supervisor confirms the release and your access/);
+    assert.match(text,/Saving a count does not approve or close it/);
+    assert.match(text,/different authorized named user in Approvals/);
+  }
+  for(const role of ['accounting_admin','manager','auditor']){
+    const text=trainingReadinessFor(role).steps.join(' ');
+    assert.match(text,/once that release and access are confirmed/);
+    assert.match(text,/different authorized named user may review or close/);
+    assert.match(text,/previous review no longer applies/);
+  }
+  const owner=trainingReadinessFor('owner').steps.join(' ');
+  assert.match(owner,/Before distributing instruction for the newer Accounting source/);
+  assert.match(owner,/replacing the count invalidates its previous review/);
+});
+
 test('only owner readiness explains newer complete-day evidence holds',()=>{
   const owner=trainingReadinessFor('owner').steps.join(' ');
   assert.match(owner,/after the release and assigned access are verified/);
