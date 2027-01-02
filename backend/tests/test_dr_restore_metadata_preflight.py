@@ -1,6 +1,11 @@
 """Offline restore-sidecar validation: no production database or real backup accessed."""
+import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+
+import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -71,3 +76,36 @@ def test_restore_invokes_strict_preflight_before_pg_restore_and_createdb():
     assert check < shell.index('pg_restore --list')
     assert check < shell.index('createdb "$REHEARSAL_DB"')
     assert "RESTORE" in shell
+
+
+def test_rehearsal_checks_dump_bytes_before_pg_restore(tmp_path):
+    """A same-length substitution passes metadata checks but must stop before --list."""
+    dump, meta, fields = fixture_backup(tmp_path)
+    fields["sha256"] = hashlib.sha256(dump.read_bytes()).hexdigest()
+    meta.write_text("".join(f"{key}={value}\n" for key, value in fields.items()))
+
+    # Only expose preflight utilities. Even the matching control cannot touch PostgreSQL.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("readlink", "dirname", "awk", "sha256sum"):
+        (tools / name).symlink_to(shutil.which(name))
+    (tools / "python3").symlink_to(sys.executable)
+    stub = tools / "pg_restore"
+    stub.write_text('#!/bin/sh\n[ "$1" = "--list" ] || exit 74\necho reached-list >&2\nexit 73\n')
+    stub.chmod(0o700)
+
+    def rehearse():
+        return subprocess.run(
+            [shutil.which("bash"), RESTORE, dump], cwd=tmp_path,
+            env={"PATH": str(tools)}, text=True, capture_output=True, timeout=10,
+        )
+
+    control = rehearse()
+    assert control.returncode == 73, control.stderr
+    assert "reached-list" in control.stderr
+
+    dump.write_bytes(b"S" + dump.read_bytes()[1:])
+    rejected = rehearse()
+    assert rejected.returncode == 1, rejected.stderr
+    assert "RESTORE METADATA PREFLIGHT: PASS" in rejected.stdout
+    assert not rejected.stderr
