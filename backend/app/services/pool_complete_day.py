@@ -115,6 +115,28 @@ def other_evidence(db,row,dest,pool_mappings):
     """Do not silently exclude a legacy/unposted/unknown-purpose receipt."""
     require(row.payment_purpose=='other' and row.status=='linked_existing' and row.existing_transaction_id is not None,
             'An online payment has no independently linked non-Pool purpose. Complete close is held.')
+    # The explicit Other choice is part of the original submission.  Do not
+    # exclude a row whose reported receipt or purpose has changed since capture.
+    require(all(getattr(row,key) is None for key in online.POOLFIELDS[1:])
+            and all(getattr(row,key) is not None for key in ('reported_destination_key',
+                'reported_destination_label','reported_destination_account_id','reported_destination_account_code')),
+            'Original non-Pool payment report is unavailable or changed.')
+    original=payment._key(dict(
+        payment_date=row.business_date.isoformat(),method=row.method,amount=format(row.amount,'.2f'),
+        online_reference=row.online_reference,receipt=row.issuer_receipt_no,
+        missing_reason=row.missing_reference_reason,booking_reference=row.booking_reference,
+        folio_reference=row.folio_reference,note=row.note,photo_sha=row.photo_sha256,
+        reported_destination=dict(key=row.reported_destination_key,label=row.reported_destination_label,
+                                  id=row.reported_destination_account_id,code=row.reported_destination_account_code),
+        purpose={'payment_purpose':'other'}))
+    require(original==row.payload_hash
+            and (sha256(row.photo_bytes).hexdigest() if row.photo_bytes else None)==row.photo_sha256
+            and row.normalized_receipt_no==payment._normalized_ref(row.issuer_receipt_no)
+            and row.normalized_online_reference==payment._normalized_ref(row.online_reference)
+            and row.normalized_credit_reference==payment._normalized_ref(row.verified_credit_reference)
+            and not db.execute(select(OnlineEntry.id).where(OnlineEntry.observation_id==row.id).limit(1)).first()
+            and not db.execute(select(OnlineLink.id).where(OnlineLink.observation_id==row.id).limit(1)).first(),
+            'Original non-Pool payment report is unavailable or changed.')
     tx=db.get(Tx,row.existing_transaction_id)
     require(tx and tx.direction=='in' and tx.status in {'approved','posted'} and tx.posted_at
             and tx.is_reversed is False and tx.reversed_from_id is None)
