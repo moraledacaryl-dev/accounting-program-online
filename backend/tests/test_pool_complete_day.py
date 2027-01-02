@@ -209,6 +209,72 @@ def test_complete_register_private_projection_and_late_reversal_hold(ctx,monkeyp
     assert c.get(C+'/'+day,headers=rh(1)).json()['complete'] is False
 
 
+
+def test_complete_register_rechecks_original_other_payment_before_exclusion(ctx, monkeypatch):
+    db, c, state, _ = ctx
+    cash_tx, payload, closing, report = open_day(ctx, monkeypatch)
+    day = payload['business_date']
+    state['id'] = 1
+    assert c.post(CASH+'/receipt/'+str(cash_tx.id), headers=ph(1), json=payload).status_code == 200
+    assert c.post(CASH+'/close', headers=ph(1), json=closing).status_code == 200
+    db.add(TaxonomyNode(id=442,module_slug='other_income',module_name='Other Income',
+                        category='Fictional Room Payment',bucket='Lodging',item='Room',is_active=True))
+    other_tx = MoneyTransaction(direction='in',financial_account_id=501,amount=250.25,module='other_income',
+        category='Fictional Room Payment',subcategory='Lodging',level3_item='Room',transaction_date=day,
+        payment_method='gcash',reference_no='FICT-GCASH-CLOSE-1',status='posted',posted_at=day)
+    db.add(other_tx); db.commit()
+    state['id'] = 11
+    other_report = {k:v for k,v in report.items() if k not in ('pool_adults','pool_children','pool_service_date')}
+    other_report['payment_purpose'] = 'other'
+    posted = c.post(E+'/submit',headers=eh(11),json=other_report)
+    assert posted.status_code == 200, posted.text
+    state['id'] = 1
+    linked = c.post(E+'/owner/'+str(posted.json()['id'])+'/review',headers=eh(1),json={
+        'expected_revision':1,'action':'link_existing','reason':'Independent fictional non-Pool credit checked',
+        'credit_date':day,'credit_amount':'250.25','credit_reference':'FICT-GCASH-CLOSE-1',
+        'receiving_account_id':501,'existing_transaction_id':other_tx.id})
+    assert linked.status_code == 200, linked.text
+    totals = {'cash':dict(receipt_count=1,adults=3,children=0,centavos=45000),
+              **{method:dict(receipt_count=0,adults=0,children=0,centavos=0)
+                 for method in ('gcash','bank_transfer')}}
+    candidate = c.get(C+'/'+day,headers=rh(1)).json()
+    assert candidate['candidate']['totals'] == totals
+    assert [item['transaction_id'] for item in candidate['candidate']['members']] == [cash_tx.id]
+    certificate = {'business_date':day,'selected_transaction_ids':[cash_tx.id],'totals':totals,
+        'no_adjustments':True,'registry_note':'Complete fictional register and the excluded original reviewed',
+        'register_mime':'application/pdf','register_base64':base64.b64encode(b'%PDF-1.4\nfictional-other-register').decode(),
+        'request_key':'eeeeeeee-0000-4000-8000-000000000009'}
+    saved = c.post(C+'/certify',headers=rh(1),json=certificate)
+    assert saved.status_code == 200, saved.text
+
+    monkeypatch.setitem(app.dependency_overrides,get_db,lambda:db)
+    monkeypatch.setenv('ACCOUNTING_POOL_COMPLETE_EXPORT_ENABLED','true')
+    key='Fict-ReceiptKey-Kd69BZ5rVLq7HwAT38'
+    monkeypatch.setenv('ACCOUNTING_POOL_RECEIPTS_KEY',key)
+    private=TestClient(app,client=('127.0.0.1',12345))
+    def read():
+        return private.get('/api/integrations/reception/pool-receipts/'+day,headers={'X-Pool-Receipts-Key':key})
+    assert read().status_code == 200
+    assert len(read().json()['receipts']) == 1
+
+    # A conflicting stored report must invalidate both owner review and export.
+    # These are isolated fixture mutations, never an app write or real adjustment.
+    row = db.get(complete.Observation,posted.json()['id'])
+    for changed in ({'issuer_receipt_no':'FICT-CHANGED-OTHER','normalized_receipt_no':'FICTCHANGEDOTHER'},
+                    {'note':'A changed fictional report'},{'pool_adults':1}):
+        with db.begin_nested() as savepoint:
+            for name, value in changed.items():
+                setattr(row,name,value)
+            db.flush()
+            status=c.get(C+'/'+day,headers=rh(1)).json()
+            assert status['candidate'] is None and status['complete'] is False
+            assert read().status_code == 503
+            savepoint.rollback()
+        assert read().status_code == 200
+    assert db.query(PoolCompleteDayEvidence).count() == 1
+    assert db.query(MoneyTransaction).count() == 2
+
+
 def test_configuration_pin_keeps_exact_window_and_mappings_across_days(ctx, monkeypatch):
     db, _, _, _ = ctx
     _, payload, _, _ = open_day(ctx, monkeypatch)
