@@ -17,6 +17,9 @@ This is a source-only addition to the existing standalone Accounting Training co
 - `frontend/app/reception-transactions/page.js`, `docs/reception-cash-integration.md`: read-only scope and expected ledger cash not equivalent to physical count.
 - The Front Desk distinction between staying guests and day visitors follows the owner's explicit correction; no price or unverified source mapping is taught.
 
+## Newer complete-day Pool receipt evidence (source reviewed, activation not implied)
+- Accounting #546 requires original verified evidence for a non-Pool Other exclusion. #547 holds complete-day proof when an explicitly linked correction is found on a later business date, and does not hold merely for unrelated transactions in the same account. The owner-only readiness reference teaches this conditional workflow: retain source evidence, do not treat missing proof as zero, do not infer refund quantity or create an adjustment to clear a hold. The isolated practice simulator and graded exercises have not been re-certified for this newer integration. Do not activate or distribute training based on this guide.
+
 ## Test instructions
 Run the existing standalone native training launcher from an isolated, marked local training directory, not the production service. Verify the reviewed-source contract before packaging. The new `frontend/tests/training/readiness-reference.spec.js` is collected by `frontend/playwright.training.config.js` and exercises the real `/training` route on desktop and tablet. Run it against the native launcher:
 ```
